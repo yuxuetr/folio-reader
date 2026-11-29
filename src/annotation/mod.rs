@@ -55,6 +55,25 @@ impl TextAnnotationStyle {
   }
 }
 
+/// Normalized rectangle in `[0.0, 1.0]` page coordinates for fixed-layout PDF annotations.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NormalizedRect {
+  pub x: f64,
+  pub y: f64,
+  pub width: f64,
+  pub height: f64,
+}
+
+impl NormalizedRect {
+  pub fn clamped(self) -> Self {
+    let x = self.x.clamp(0.0, 0.995);
+    let y = self.y.clamp(0.0, 0.995);
+    let width = self.width.clamp(0.002, 1.0 - x);
+    let height = self.height.clamp(0.002, 1.0 - y);
+    Self { x, y, width, height }
+  }
+}
+
 /// Anchoring target for either a text selection or a dragged rectangular area box.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -83,6 +102,22 @@ pub enum AnnotationTarget {
     /// Box height in pixels (minimum clamped on render).
     height_px: f64,
     /// Optional snippet extracted from elements covered by the box.
+    snippet: String,
+  },
+  PdfText {
+    /// 1-based PDF page number.
+    page: usize,
+    /// Normalized `[0.0, 1.0]` multi-line selection rectangles relative to page dimensions.
+    rects: Vec<NormalizedRect>,
+    /// Exact selected quote text.
+    exact: String,
+  },
+  PdfArea {
+    /// 1-based PDF page number.
+    page: usize,
+    /// Normalized `[0.0, 1.0]` area box rectangle relative to page dimensions.
+    rect: NormalizedRect,
+    /// Optional snippet extracted from covered PDF TextLayer spans.
     snippet: String,
   },
 }
@@ -173,14 +208,86 @@ impl Annotation {
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
+  pub fn new_pdf_text(
+    book_id: String,
+    page: usize,
+    color: HighlightColor,
+    style: TextAnnotationStyle,
+    rects: Vec<NormalizedRect>,
+    exact: String,
+    note: String,
+  ) -> Self {
+    let now = unix_timestamp_secs();
+    let page = page.max(1);
+    Self {
+      id: next_annotation_id(now),
+      book_id,
+      chapter_href: format!("page-{page}"),
+      chapter_title: format!("第 {page} 页"),
+      color,
+      style,
+      target: AnnotationTarget::PdfText {
+        page,
+        rects: rects.into_iter().map(NormalizedRect::clamped).collect(),
+        exact,
+      },
+      note,
+      created_at: now,
+      updated_at: now,
+    }
+  }
+
+  pub fn new_pdf_area(
+    book_id: String,
+    page: usize,
+    color: HighlightColor,
+    rect: NormalizedRect,
+    snippet: String,
+    note: String,
+  ) -> Self {
+    let now = unix_timestamp_secs();
+    let page = page.max(1);
+    Self {
+      id: next_annotation_id(now),
+      book_id,
+      chapter_href: format!("page-{page}"),
+      chapter_title: format!("第 {page} 页"),
+      color,
+      style: TextAnnotationStyle::InlineBox,
+      target: AnnotationTarget::PdfArea {
+        page,
+        rect: rect.clamped(),
+        snippet,
+      },
+      note,
+      created_at: now,
+      updated_at: now,
+    }
+  }
+
   pub fn is_area_box(&self) -> bool {
-    matches!(self.target, AnnotationTarget::AreaBox { .. })
+    matches!(
+      self.target,
+      AnnotationTarget::AreaBox { .. } | AnnotationTarget::PdfArea { .. }
+    )
+  }
+
+  pub fn pdf_page(&self) -> Option<usize> {
+    match &self.target {
+      AnnotationTarget::PdfText { page, .. } | AnnotationTarget::PdfArea { page, .. } => {
+        Some(*page)
+      }
+      _ => None,
+    }
   }
 
   pub fn display_excerpt(&self) -> &str {
     match &self.target {
-      AnnotationTarget::TextRange { exact, .. } => exact.as_str(),
-      AnnotationTarget::AreaBox { snippet, .. } => {
+      AnnotationTarget::TextRange { exact, .. } | AnnotationTarget::PdfText { exact, .. } => {
+        exact.as_str()
+      }
+      AnnotationTarget::AreaBox { snippet, .. } | AnnotationTarget::PdfArea { snippet, .. } => {
         if snippet.trim().is_empty() {
           "[区域标注框]"
         } else {

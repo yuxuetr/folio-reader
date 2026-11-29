@@ -5,7 +5,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::annotation::{Annotation, AnnotationTarget, HighlightColor, TextAnnotationStyle};
+use crate::annotation::{
+  Annotation, AnnotationTarget, HighlightColor, NormalizedRect, TextAnnotationStyle,
+};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::context_menu::{
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
@@ -24,13 +26,25 @@ const READER_BRIDGE_JS: &str = include_str!("../../assets/reader_bridge.js");
 const PDF_VIEWER_JS: &str = include_str!("../../assets/pdf_viewer.js");
 
 #[derive(Debug, Clone, PartialEq)]
+enum PendingSelectionTarget {
+  Epub {
+    start_offset: usize,
+    end_offset: usize,
+    exact: String,
+    prefix: String,
+    suffix: String,
+  },
+  Pdf {
+    page: usize,
+    rects: Vec<NormalizedRect>,
+    exact: String,
+  },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct PendingSelection {
   rect: (f64, f64, f64, f64),
-  start_offset: usize,
-  end_offset: usize,
-  exact: String,
-  prefix: String,
-  suffix: String,
+  target: PendingSelectionTarget,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +102,35 @@ enum BridgeEvent {
   PdfError {
     message: String,
   },
+  PdfSelection {
+    page: usize,
+    rects: Vec<NormalizedRect>,
+    exact: String,
+    rect: [f64; 4],
+  },
+  CreatePdfAreaBox {
+    page: usize,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    snippet: String,
+    rect: [f64; 4],
+  },
+}
+
+#[derive(Serialize)]
+struct JsPdfAnnotation<'a> {
+  id: &'a str,
+  kind: &'static str,
+  page: usize,
+  color: &'static str,
+  style: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rects: Option<&'a [NormalizedRect]>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rect: Option<NormalizedRect>,
+  note: &'a str,
 }
 
 #[derive(Serialize)]
@@ -147,11 +190,13 @@ pub fn ReaderPane() -> Element {
             open_callout.set(None);
             pending_selection.set(Some(PendingSelection {
               rect: (rect[0], rect[1], rect[2], rect[3]),
-              start_offset,
-              end_offset,
-              exact,
-              prefix,
-              suffix,
+              target: PendingSelectionTarget::Epub {
+                start_offset,
+                end_offset,
+                exact,
+                prefix,
+                suffix,
+              },
             }));
           }
           BridgeEvent::OpenAnnotation { id, rect } => {
@@ -275,6 +320,50 @@ pub fn ReaderPane() -> Element {
           BridgeEvent::PdfError { message } => {
             state.notify(format!("PDF 渲染错误：{message}"));
           }
+          BridgeEvent::PdfSelection {
+            page,
+            rects,
+            exact,
+            rect,
+          } => {
+            open_callout.set(None);
+            pending_selection.set(Some(PendingSelection {
+              rect: (rect[0], rect[1], rect[2], rect[3]),
+              target: PendingSelectionTarget::Pdf { page, rects, exact },
+            }));
+          }
+          BridgeEvent::CreatePdfAreaBox {
+            page,
+            x,
+            y,
+            width,
+            height,
+            snippet,
+            rect,
+          } => {
+            let book_id = state.book.read().metadata().id.clone();
+            let color = (state.default_color)();
+            let ann = Annotation::new_pdf_area(
+              book_id,
+              page,
+              color,
+              NormalizedRect {
+                x,
+                y,
+                width,
+                height,
+              },
+              snippet,
+              String::new(),
+            );
+            let id = state.add_annotation(ann);
+            note_draft.set(String::new());
+            open_callout.set(Some(OpenCallout {
+              ann_id: id,
+              rect: (rect[0], rect[1], rect[2], rect[3]),
+            }));
+            state.notify("已创建 PDF 区域标注框");
+          }
         }
       }
     });
@@ -346,18 +435,48 @@ pub fn ReaderPane() -> Element {
     ));
   });
 
-  // Re-apply chapter highlights & area boxes only when chapter or annotations change
-  // (active selection toggles are handled independently without rebuilding `<mark>` DOM).
+  // Re-apply chapter highlights & area boxes for EPUB, or normalized page overlays for PDF.
   use_effect(move || {
     let chapter_idx = (state.chapter_index)();
     let (is_pdf, chapter_href) = {
       let book = state.book.read();
       (book.is_pdf(), book.section_href(chapter_idx))
     };
+    let annotations = state.annotations.read();
+
     if is_pdf {
+      let pdf_items: Vec<JsPdfAnnotation<'_>> = annotations
+        .iter()
+        .filter_map(|ann| match &ann.target {
+          AnnotationTarget::PdfText { page, rects, .. } => Some(JsPdfAnnotation {
+            id: &ann.id,
+            kind: "pdf_text",
+            page: *page,
+            color: ann.color.as_key(),
+            style: ann.style.as_key(),
+            rects: Some(rects.as_slice()),
+            rect: None,
+            note: &ann.note,
+          }),
+          AnnotationTarget::PdfArea { page, rect, .. } => Some(JsPdfAnnotation {
+            id: &ann.id,
+            kind: "pdf_area",
+            page: *page,
+            color: ann.color.as_key(),
+            style: ann.style.as_key(),
+            rects: None,
+            rect: Some(*rect),
+            note: &ann.note,
+          }),
+          _ => None,
+        })
+        .collect();
+      let pdf_json = serde_json::to_string(&pdf_items).unwrap_or_else(|_| "[]".to_string());
+      let _ = document::eval(&format!(
+        "requestAnimationFrame(() => {{ if (window.__pdfReader) window.__pdfReader.syncAnnotations({pdf_json}); }});"
+      ));
       return;
     }
-    let annotations = state.annotations.read();
 
     let mut text_items = Vec::new();
     let mut area_items = Vec::new();
@@ -401,6 +520,7 @@ pub fn ReaderPane() -> Element {
             note: &ann.note,
           });
         }
+        AnnotationTarget::PdfText { .. } | AnnotationTarget::PdfArea { .. } => {}
       }
     }
 
@@ -412,12 +532,13 @@ pub fn ReaderPane() -> Element {
     ));
   });
 
-  // Lightweight active highlight class toggle without tearing down chapter marks.
+  // Lightweight active highlight class toggle without tearing down marks.
   use_effect(move || {
     let active_id = state.selected_annotation_id.read().clone();
     let active_json = serde_json::to_string(&active_id).unwrap_or_else(|_| "null".to_string());
     let _ = document::eval(&format!(
-      "if (window.__epubReader) window.__epubReader.setActiveAnnotation({active_json});"
+      "if (window.__epubReader) window.__epubReader.setActiveAnnotation({active_json});
+       if (window.__pdfReader) window.__pdfReader.setActiveAnnotation({active_json});"
     ));
   });
 
@@ -436,9 +557,22 @@ pub fn ReaderPane() -> Element {
     let target = (state.scroll_to_annotation)();
     if let Some(id) = target {
       let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
-      let _ = document::eval(&format!(
-        "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToAnnotation({id_json}); }});"
-      ));
+      if state.book.read().is_pdf() {
+        let page = state
+          .annotations
+          .read()
+          .iter()
+          .find(|a| a.id == id)
+          .and_then(|a| a.pdf_page())
+          .unwrap_or_else(|| (state.chapter_index)() + 1);
+        let _ = document::eval(&format!(
+          "requestAnimationFrame(() => {{ if (window.__pdfReader) window.__pdfReader.scrollToAnnotation({id_json}, {page}); }});"
+        ));
+      } else {
+        let _ = document::eval(&format!(
+          "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToAnnotation({id_json}); }});"
+        ));
+      }
       state.scroll_to_annotation.set(None);
     }
   });
@@ -448,9 +582,16 @@ pub fn ReaderPane() -> Element {
     let target = (state.scroll_to_match)();
     if let Some((query, occ)) = target {
       let query_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
-      let _ = document::eval(&format!(
-        "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToMatch({query_json}, {occ}); }});"
-      ));
+      if state.book.read().is_pdf() {
+        let page = (state.chapter_index)() + 1;
+        let _ = document::eval(&format!(
+          "requestAnimationFrame(() => {{ if (window.__pdfReader) window.__pdfReader.scrollToMatch({page}, {query_json}, {occ}); }});"
+        ));
+      } else {
+        let _ = document::eval(&format!(
+          "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToMatch({query_json}, {occ}); }});"
+        ));
+      }
       state.scroll_to_match.set(None);
     }
   });
@@ -533,31 +674,50 @@ pub fn ReaderPane() -> Element {
     "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px; --epub-code-font: {code_font_css}; --epub-para-spacing: {para_spacing}em; --epub-text-indent: {text_indent}em; --epub-letter-spacing: {letter_spacing}em; --epub-text-align: {text_align};"
   );
 
-  // Helper closure to create a text annotation from current selection.
+  // Helper closure to create a text annotation from current EPUB or PDF selection.
   let mut apply_selection = move |color: HighlightColor, style: TextAnnotationStyle, open_note: bool| {
     let Some(sel) = pending_selection.read().clone() else {
       return;
     };
     let (book_id, chapter_href, ch_title) = current_chapter_meta(state);
-    let ann = Annotation::new_text(
-      book_id,
-      chapter_href,
-      ch_title,
-      color,
-      style,
-      sel.start_offset,
-      sel.end_offset,
-      sel.exact,
-      sel.prefix,
-      sel.suffix,
-      String::new(),
-    );
+    let (ann, is_pdf_sel) = match sel.target {
+      PendingSelectionTarget::Epub {
+        start_offset,
+        end_offset,
+        exact,
+        prefix,
+        suffix,
+      } => (
+        Annotation::new_text(
+          book_id,
+          chapter_href,
+          ch_title,
+          color,
+          style,
+          start_offset,
+          end_offset,
+          exact,
+          prefix,
+          suffix,
+          String::new(),
+        ),
+        false,
+      ),
+      PendingSelectionTarget::Pdf { page, rects, exact } => (
+        Annotation::new_pdf_text(book_id, page, color, style, rects, exact, String::new()),
+        true,
+      ),
+    };
     let rect = sel.rect;
     let id = state.add_annotation(ann);
     state.default_color.set(color);
     state.default_style.set(style);
     pending_selection.set(None);
-    let _ = document::eval("if (window.__epubReader) window.__epubReader.clearSelection();");
+    if is_pdf_sel {
+      let _ = document::eval("if (window.__pdfReader) window.__pdfReader.clearSelection();");
+    } else {
+      let _ = document::eval("if (window.__epubReader) window.__epubReader.clearSelection();");
+    }
     if open_note {
       note_draft.set(String::new());
       open_callout.set(Some(OpenCallout { ann_id: id, rect }));

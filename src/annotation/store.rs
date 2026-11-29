@@ -240,6 +240,19 @@ fn annotation_reading_order_key(ann: &Annotation) -> (u8, usize, i64, i64) {
       y_offset_px,
       ..
     } => (1, *block_index, *y_offset_px as i64, ann.created_at),
+    AnnotationTarget::PdfText { page, rects, .. } => {
+      let (y, x) = rects
+        .first()
+        .map(|r| ((r.y * 100_000.0) as i64, (r.x * 100_000.0) as i64))
+        .unwrap_or((0, 0));
+      (2, *page, y, x)
+    }
+    AnnotationTarget::PdfArea { page, rect, .. } => (
+      2,
+      *page,
+      (rect.y * 100_000.0) as i64,
+      (rect.x * 100_000.0) as i64,
+    ),
   }
 }
 
@@ -394,6 +407,81 @@ mod tests {
       .expect("load with legacy");
     assert_eq!(migrated.book_id, "book-new-stable");
     assert_eq!(migrated.last_chapter_index, 3);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+  }
+
+  #[test]
+  fn store_roundtrips_pdf_annotations_and_exports_in_page_order() {
+    use crate::annotation::NormalizedRect;
+
+    let temp_dir = env::temp_dir().join(format!("folio-pdf-ann-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    let store = AnnotationStore::with_dir(temp_dir.clone());
+
+    let p5 = Annotation::new_pdf_text(
+      "pdf-test".into(),
+      5,
+      HighlightColor::Blue,
+      TextAnnotationStyle::WavyUnderline,
+      vec![NormalizedRect {
+        x: 0.1,
+        y: 0.2,
+        width: 0.5,
+        height: 0.03,
+      }],
+      "Page 5 quote".into(),
+      "Important formula".into(),
+    );
+    let p2_bottom = Annotation::new_pdf_area(
+      "pdf-test".into(),
+      2,
+      HighlightColor::Green,
+      NormalizedRect {
+        x: 0.15,
+        y: 0.65,
+        width: 0.7,
+        height: 0.2,
+      },
+      "Figure 2 caption".into(),
+      "Check diagram".into(),
+    );
+    let p2_top = Annotation::new_pdf_text(
+      "pdf-test".into(),
+      2,
+      HighlightColor::Yellow,
+      TextAnnotationStyle::Highlight,
+      vec![NormalizedRect {
+        x: 0.1,
+        y: 0.12,
+        width: 0.6,
+        height: 0.025,
+      }],
+      "Page 2 intro".into(),
+      String::new(),
+    );
+
+    let mut file = BookAnnotationFile::empty("pdf-test", "Systems Paper");
+    file.last_chapter_index = 4;
+    file.annotations = vec![p5, p2_bottom, p2_top];
+    store.save(&file).expect("save pdf annotations");
+
+    let loaded = store
+      .load("pdf-test", "Systems Paper")
+      .expect("reload pdf annotations");
+    assert_eq!(loaded.annotations.len(), 3);
+    assert_eq!(loaded.annotations[0].pdf_page(), Some(5));
+    assert!(loaded.annotations[1].is_area_box());
+
+    let page_order: Vec<String> = (1..=5).map(|p| format!("page-{p}")).collect();
+    let md = export_markdown("Systems Paper", &[], &page_order, &loaded.annotations);
+    let pos_p2 = md.find("## 第 2 页").expect("page 2 heading");
+    let pos_p5 = md.find("## 第 5 页").expect("page 5 heading");
+    assert!(pos_p2 < pos_p5, "Page 2 must precede Page 5");
+
+    let pos_top = md.find("Page 2 intro").expect("p2 top quote");
+    let pos_bottom = md.find("Figure 2 caption").expect("p2 bottom box");
+    assert!(pos_top < pos_bottom, "Top annotation on page 2 must precede bottom area box");
 
     let _ = fs::remove_dir_all(&temp_dir);
   }
