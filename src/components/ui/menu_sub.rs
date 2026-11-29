@@ -40,6 +40,7 @@ pub(crate) fn use_menu_sub_content(part: &str, root: &str) -> (OverlayRoot, Stri
     AnchoredPlacement {
       anchor_id: Some(sub.trigger_id()),
       anchor_point: None,
+      anchor_rect: None,
       side: OverlaySide::Right,
       align: OverlayAlign::Start,
       side_offset: -4,

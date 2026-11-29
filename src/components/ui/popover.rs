@@ -68,8 +68,9 @@ pub fn PopoverTrigger(
   overlay_trigger(root, "dialog", class, disabled, attributes, children)
 }
 
-/// Non-modal content, placed next to the `PopoverTrigger` with fixed
-/// positioning, flipping and shifting to stay in the viewport. Escape and
+/// Non-modal content, placed next to the `PopoverTrigger` (or a virtual
+/// viewport rectangle `anchor_rect = Some((left, top, width, height))`) with
+/// fixed positioning, flipping and shifting to stay in the viewport. Escape and
 /// outside interactions close it per `dismiss`.
 #[component]
 pub fn PopoverContent(
@@ -77,6 +78,7 @@ pub fn PopoverContent(
   #[props(default = OverlaySide::Bottom)] side: OverlaySide,
   #[props(default)] align: OverlayAlign,
   #[props(default = 4)] side_offset: i32,
+  #[props(default)] anchor_rect: Option<(f64, f64, f64, f64)>,
   #[props(default = DismissBehavior::popover_default())] dismiss: DismissBehavior,
   #[props(extends = GlobalAttributes, extends = div)] attributes: Vec<Attribute>,
   children: Element,
@@ -86,11 +88,13 @@ pub fn PopoverContent(
   let open = root.is_open();
   let id = default_attribute(&attributes, "id", root.content_id());
   let (labelledby, describedby) = use_dialog_labels().content_attributes(&attributes);
+  let anchor_id = if anchor_rect.is_some() { None } else { Some(root.trigger_id()) };
   let anchored = use_anchored_overlay(
     open,
     AnchoredPlacement {
-      anchor_id: Some(root.trigger_id()),
+      anchor_id,
       anchor_point: None,
+      anchor_rect,
       side,
       align,
       side_offset,
@@ -152,5 +156,29 @@ pub fn PopoverDescription(#[props(default)] class: String, children: Element) ->
       id,
       {children}
     }
+  }
+}
+
+#[cfg(test)]
+mod fb_reader_tests {
+  use super::*;
+
+  #[test]
+  fn popover_content_supports_virtual_anchor_rect_without_trigger() {
+    fn app() -> Element {
+      rsx! {
+        Popover { default_open: true,
+          PopoverContent { anchor_rect: Some((120.0, 240.0, 80.0, 22.0)),
+            "Selection toolbar"
+          }
+        }
+      }
+    }
+    let mut dom = VirtualDom::new(app);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    assert!(html.contains(r#"data-state="open""#), "{html}");
+    assert!(html.contains("Selection toolbar"), "{html}");
   }
 }

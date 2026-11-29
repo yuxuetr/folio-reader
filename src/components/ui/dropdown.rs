@@ -143,7 +143,7 @@ pub fn DropdownContent(
   let menu = use_listbox(open, anchor_id.clone(), ListboxMode::Menu, None, Some(root.set_open));
   let anchored = use_anchored_overlay(
     open,
-    AnchoredPlacement { anchor_id, anchor_point: None, side, align, side_offset },
+    AnchoredPlacement { anchor_id, anchor_point: None, anchor_rect: None, side, align, side_offset },
     dismiss,
     Some(root.set_open),
   );

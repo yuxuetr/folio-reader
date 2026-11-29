@@ -107,6 +107,7 @@ pub fn TooltipContent(
     AnchoredPlacement {
       anchor_id: Some(root.trigger_id()),
       anchor_point: None,
+      anchor_rect: None,
       side,
       align,
       side_offset,

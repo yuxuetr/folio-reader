@@ -8,7 +8,7 @@
 
 ## Phase 2: `dioxus-ui` Bidirectional Enhancements & Reader Core
 
-- [ ] **Task 4**: Enhance copied `dxui` components (`anchored_overlay`/`popover` virtual rect anchoring, `tree` chevron-vs-select toggle, `resizable` commit & observer guard) with tests and feedback log updates
+- [x] **Task 4** *(DONE)*: Enhance copied `dxui` components (`anchored_overlay`/`popover` virtual rect anchoring, `tree` chevron-vs-select toggle, `resizable` commit & observer guard) with tests and feedback log updates
 - [ ] **Task 5**: Build EPUB reading viewport, custom asset handler, JS selection/anchor-replay/area-box bridge, Mac Preview CSS styles, and floating annotation toolbar + note callout (`assets/reader.css`, `assets/reader_bridge.js`, `src/components/reader_pane.rs`)
 
 ## Phase 3: Full Desktop Workstation UI & Verification

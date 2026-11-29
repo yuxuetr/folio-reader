@@ -166,6 +166,7 @@ pub fn tree_item_row_class(class: &str) -> String {
 struct TreeContext {
   expanded: Controllable<Vec<String>>,
   selected: Controllable<String>,
+  toggle_on_select: bool,
 }
 
 impl TreeContext {
@@ -200,6 +201,10 @@ pub fn Tree(
   #[props(default)] selected: ReadSignal<Option<String>>,
   #[props(default)] default_selected: String,
   #[props(default)] on_selected_change: Option<EventHandler<String>>,
+  /// Whether clicking a branch row label also toggles its expanded state.
+  /// Set `false` for document outlines / EPUB TOCs where clicking a parent title
+  /// navigates while clicking the chevron expands/collapses (FB-reader-02).
+  #[props(default = true)] toggle_on_select: bool,
   #[props(default)] class: String,
   #[props(extends = GlobalAttributes, extends = ul)] attributes: Vec<Attribute>,
   children: Element,
@@ -209,7 +214,7 @@ pub fn Tree(
     use_controllable(move || expanded.cloned(), move || default_expanded, on_expanded_change);
   let selected =
     use_controllable(move || selected.cloned(), move || default_selected, on_selected_change);
-  let context = use_context_provider(|| TreeContext { expanded, selected });
+  let context = use_context_provider(|| TreeContext { expanded, selected, toggle_on_select });
   use_context_provider(|| TreeLevel(1));
   let scope_id = use_hook(|| format!("dxui-tree-{}", next_element_id()));
   let effect_scope_id = scope_id.clone();
@@ -264,6 +269,7 @@ pub fn TreeItem(
   // Each level indents by 1rem from the row's own 0.5rem.
   let indent = format!("padding-inline-start: {}rem;", 0.5 + (level - 1) as f32);
   let click_value = value.clone();
+  let chevron_value = value.clone();
 
   rsx! {
     li {
@@ -283,24 +289,34 @@ pub fn TreeItem(
             return;
           }
           context.selected.set(click_value.clone());
-          if branch {
+          if branch && context.toggle_on_select {
             context.set_expanded(&click_value, !open);
           }
         },
         if branch {
-          svg {
-            class: if open { format!("{TREE_ITEM_CHEVRON_CLASS} rotate-90") } else { TREE_ITEM_CHEVRON_CLASS.to_string() },
-            "aria-hidden": "true",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "m9 18 6-6-6-6" }
+          span {
+            "data-dxui-tree-chevron": "",
+            class: "inline-flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-muted/80",
+            onclick: move |event: MouseEvent| {
+              event.stop_propagation();
+              if !disabled {
+                context.set_expanded(&chevron_value, !open);
+              }
+            },
+            svg {
+              class: if open { format!("{TREE_ITEM_CHEVRON_CLASS} rotate-90") } else { TREE_ITEM_CHEVRON_CLASS.to_string() },
+              "aria-hidden": "true",
+              view_box: "0 0 24 24",
+              fill: "none",
+              stroke: "currentColor",
+              stroke_width: "2",
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              path { d: "m9 18 6-6-6-6" }
+            }
           }
         } else {
-          span { class: "size-4 shrink-0", "aria-hidden": "true" }
+          span { class: "size-5 shrink-0", "aria-hidden": "true" }
         }
         {children}
       }
@@ -308,5 +324,37 @@ pub fn TreeItem(
         ul { role: "group", class: group_class, hidden: !open, {group} }
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod fb_reader_tests {
+  use super::*;
+
+  #[test]
+  fn tree_renders_independent_chevron_toggle_when_toggle_on_select_is_false() {
+    fn app() -> Element {
+      rsx! {
+        Tree {
+          toggle_on_select: false,
+          default_expanded: vec!["ch1".to_string()],
+          default_selected: "ch1",
+          TreeItem {
+            value: "ch1",
+            group: rsx! {
+              TreeItem { value: "ch1-1", "Section 1.1" }
+            },
+            "Chapter 1"
+          }
+        }
+      }
+    }
+    let mut dom = VirtualDom::new(app);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    assert!(html.contains("data-dxui-tree-chevron"), "{html}");
+    assert!(html.contains("Chapter 1"), "{html}");
+    assert!(html.contains("Section 1.1"), "{html}");
   }
 }

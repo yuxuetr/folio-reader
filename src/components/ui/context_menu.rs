@@ -220,6 +220,7 @@ pub fn ContextMenuContent(
     AnchoredPlacement {
       anchor_id: None,
       anchor_point: Some((context.point)()),
+      anchor_rect: None,
       side,
       align,
       side_offset,
