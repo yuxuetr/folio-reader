@@ -10,7 +10,8 @@ use crate::components::ui::progress::{Progress, ProgressSize};
 use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::Separator;
 use crate::components::ui::tree::{Tree, TreeItem};
-use crate::epub::TocItem;
+use crate::epub::sanitize::percent_encode_path;
+use crate::epub::{EPUB_ASSET_PREFIX, TocItem};
 use crate::state::use_reader_state;
 
 #[component]
@@ -18,6 +19,12 @@ pub fn TocSidebar() -> Element {
   let state = use_reader_state();
   let book = state.book.read();
   let title = book.metadata.title.clone();
+  let cover_url = book
+    .metadata
+    .cover_href
+    .as_deref()
+    .filter(|href| !href.trim().is_empty())
+    .map(|href| format!("{}/{}", EPUB_ASSET_PREFIX, percent_encode_path(href)));
   let authors = if book.metadata.authors.is_empty() {
     "未知作者".to_string()
   } else {
@@ -70,12 +77,23 @@ pub fn TocSidebar() -> Element {
 
   rsx! {
     aside { class: "flex h-full flex-col bg-sidebar text-sidebar-foreground",
-      // Book metadata header
+      // Book metadata header (with optional cover thumbnail)
       div { class: "flex flex-col gap-1.5 px-3.5 py-3",
-        h2 { class: "line-clamp-2 text-sm font-semibold leading-snug text-foreground",
-          "{title}"
+        div { class: "flex items-start gap-2.5",
+          if let Some(ref src) = cover_url {
+            img {
+              src: "{src}",
+              alt: "{title}",
+              class: "epub-cover-thumb",
+            }
+          }
+          div { class: "flex min-w-0 flex-1 flex-col gap-1",
+            h2 { class: "line-clamp-2 text-sm font-semibold leading-snug text-foreground",
+              "{title}"
+            }
+            p { class: "truncate text-xs text-muted-foreground", "{authors}" }
+          }
         }
-        p { class: "truncate text-xs text-muted-foreground", "{authors}" }
         div { class: "mt-1.5 flex items-center gap-2",
           Progress {
             value: progress_pct,

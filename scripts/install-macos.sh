@@ -137,6 +137,7 @@ fi
 TARGET_APP="${DEST_DIR%/}/${APP_BUNDLE_NAME}"
 echo "==> Installing to ${TARGET_APP}..."
 
+mkdir -p "${DEST_DIR}" 2>/dev/null || true
 if [[ -d "${DEST_DIR}" && -w "${DEST_DIR}" ]]; then
   rm -rf "${TARGET_APP}"
   ditto "${BUILT_APP}" "${TARGET_APP}"

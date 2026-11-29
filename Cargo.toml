@@ -19,3 +19,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 dioxus-ssr = "0.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
