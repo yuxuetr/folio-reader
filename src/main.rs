@@ -1,6 +1,7 @@
 mod annotation;
 mod components;
 mod epub;
+mod prefs;
 mod state;
 
 use std::sync::{Arc, RwLock};

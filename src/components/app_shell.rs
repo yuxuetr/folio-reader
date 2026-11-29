@@ -30,7 +30,7 @@ pub fn AppShell() -> Element {
   let mut state = use_reader_state();
   let mut search_text = use_signal(String::new);
 
-  let theme_class = (state.theme)().root_class();
+  let theme_class = state.prefs.read().theme.root_class();
   let show_toc = (state.show_toc)();
   let show_inspector = (state.show_inspector)();
   let tool_mode = (state.active_tool)();
@@ -77,10 +77,16 @@ pub fn AppShell() -> Element {
             size: ButtonSize::Xs,
             variant: ButtonVariant::Outline,
             onclick: move |_| {
-              if let Some(path) = rfd::FileDialog::new()
-                .add_filter("EPUB 电子书", &["epub"])
-                .pick_file()
-              {
+              let mut dialog = rfd::FileDialog::new()
+                .add_filter("EPUB 电子书", &["epub", "EPUB"]);
+              if let Some(dir) = state.prefs.read().preferred_open_dir() {
+                dialog = dialog.set_directory(dir);
+              }
+              if let Some(path) = dialog.pick_file() {
+                if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
+                  let dir_str = parent.to_string();
+                  state.update_prefs(|p| p.last_open_dir = Some(dir_str));
+                }
                 match EpubBook::from_path(&path) {
                   Ok(book) => state.load_book(book),
                   Err(err) => state.notify(format!("打开 EPUB 失败：{err}")),

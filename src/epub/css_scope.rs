@@ -170,16 +170,15 @@ fn scope_css_block(css: &str, scope_selector: &str) -> String {
           out.push_str(&inner);
           out.push_str("}\n");
         }
-      } else if lower_prelude.starts_with("@font-face")
+      } else if (lower_prelude.starts_with("@font-face")
         || lower_prelude.starts_with("@keyframes")
-        || lower_prelude.starts_with("@-webkit-keyframes")
+        || lower_prelude.starts_with("@-webkit-keyframes"))
+        && !contains_dangerous_css(body)
       {
-        if !contains_dangerous_css(body) {
-          out.push_str(prelude);
-          out.push_str(" {");
-          out.push_str(body);
-          out.push_str("}\n");
-        }
+        out.push_str(prelude);
+        out.push_str(" {");
+        out.push_str(body);
+        out.push_str("}\n");
       }
       // Drop @page and other print/global at-rules.
       continue;

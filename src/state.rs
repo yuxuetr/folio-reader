@@ -7,56 +7,7 @@ use dioxus::prelude::*;
 use crate::annotation::store::{AnnotationStore, BookAnnotationFile};
 use crate::annotation::{Annotation, HighlightColor, TextAnnotationStyle};
 use crate::epub::EpubBook;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderTheme {
-  Light,
-  Sepia,
-  Dark,
-}
-
-impl ReaderTheme {
-  pub fn root_class(self) -> &'static str {
-    match self {
-      Self::Light => "theme-light",
-      Self::Sepia => "theme-sepia",
-      Self::Dark => "dark theme-dark",
-    }
-  }
-
-  pub fn label_zh(self) -> &'static str {
-    match self {
-      Self::Light => "明亮",
-      Self::Sepia => "护眼纸",
-      Self::Dark => "暗黑",
-    }
-  }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderFont {
-  Serif,
-  Sans,
-  Mono,
-}
-
-impl ReaderFont {
-  pub fn css_value(self) -> &'static str {
-    match self {
-      Self::Serif => r#""Songti SC", "Noto Serif CJK SC", "Iowan Old Style", Georgia, serif"#,
-      Self::Sans => r#"-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif"#,
-      Self::Mono => r#""SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace"#,
-    }
-  }
-
-  pub fn from_key(key: &str) -> Self {
-    match key {
-      "sans" => Self::Sans,
-      "mono" => Self::Mono,
-      _ => Self::Serif,
-    }
-  }
-}
+use crate::prefs::{PrefsStore, ReaderPrefs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReaderToolMode {
@@ -78,11 +29,7 @@ pub struct ReaderState {
   pub active_tool: Signal<ReaderToolMode>,
   pub default_color: Signal<HighlightColor>,
   pub default_style: Signal<TextAnnotationStyle>,
-  pub theme: Signal<ReaderTheme>,
-  pub font_family: Signal<ReaderFont>,
-  pub font_size_px: Signal<f64>,
-  pub line_height: Signal<f64>,
-  pub max_width_px: Signal<f64>,
+  pub prefs: Signal<ReaderPrefs>,
   pub selected_annotation_id: Signal<Option<String>>,
   pub status_banner: Signal<Option<String>>,
   pub command_open: Signal<bool>,
@@ -92,11 +39,15 @@ pub struct ReaderState {
   pub right_panel_size: Signal<f64>,
   pub shared_book: CopyValue<SharedBookHandle>,
   pub store: CopyValue<AnnotationStore>,
+  pub prefs_store: CopyValue<PrefsStore>,
 }
 
 impl ReaderState {
   pub fn provide(initial_book: EpubBook, shared_book: SharedBookHandle) -> Self {
     let store = AnnotationStore::default_location();
+    let prefs_store = PrefsStore::default_location();
+    let initial_prefs = prefs_store.load();
+
     let loaded = store
       .load(&initial_book.metadata.id, &initial_book.metadata.title)
       .unwrap_or_else(|_| {
@@ -115,11 +66,7 @@ impl ReaderState {
       active_tool: use_signal(|| ReaderToolMode::Select),
       default_color: use_signal(|| HighlightColor::Yellow),
       default_style: use_signal(|| TextAnnotationStyle::Highlight),
-      theme: use_signal(|| ReaderTheme::Light),
-      font_family: use_signal(|| ReaderFont::Serif),
-      font_size_px: use_signal(|| 18.0),
-      line_height: use_signal(|| 1.75),
-      max_width_px: use_signal(|| 740.0),
+      prefs: use_signal(|| initial_prefs),
       selected_annotation_id: use_signal(|| None),
       status_banner: use_signal(|| None),
       command_open: use_signal(|| false),
@@ -129,9 +76,30 @@ impl ReaderState {
       right_panel_size: use_signal(|| 25.0),
       shared_book: use_hook(|| CopyValue::new(shared_book)),
       store: use_hook(|| CopyValue::new(store)),
+      prefs_store: use_hook(|| CopyValue::new(prefs_store)),
     };
     use_context_provider(|| state);
     state
+  }
+
+  /// Mutates preferences in memory (ideal for live slider drags) without disk I/O.
+  pub fn mutate_prefs(mut self, f: impl FnOnce(&mut ReaderPrefs)) {
+    let mut guard = self.prefs.write();
+    f(&mut guard);
+  }
+
+  /// Mutates preferences and atomically persists them to disk.
+  pub fn update_prefs(mut self, f: impl FnOnce(&mut ReaderPrefs)) {
+    {
+      let mut guard = self.prefs.write();
+      f(&mut guard);
+    }
+    self.persist_prefs();
+  }
+
+  pub fn persist_prefs(self) {
+    let snapshot = self.prefs.read().clone();
+    let _ = self.prefs_store.read().save(&snapshot);
   }
 
   pub fn load_book(mut self, new_book: EpubBook) {

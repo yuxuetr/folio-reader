@@ -15,6 +15,9 @@ use crate::components::ui::overlay::{DismissBehavior, OverlayAlign, OverlaySide}
 use crate::components::ui::popover::{Popover, PopoverContent};
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::textarea::{Textarea, TextareaSize};
+use crate::epub::EPUB_ASSET_PREFIX;
+use crate::epub::css_scope::scope_css;
+use crate::prefs::RenderMode;
 use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
 
 const READER_BRIDGE_JS: &str = include_str!("../../assets/reader_bridge.js");
@@ -295,12 +298,33 @@ pub fn ReaderPane() -> Element {
   let chapter_html = chapter
     .map(|c| c.sanitized_html.clone())
     .unwrap_or_default();
+  let chapter_scoped_css = chapter
+    .map(|c| c.scoped_css.clone())
+    .unwrap_or_default();
   drop(book);
 
-  let font_css = (state.font_family)().css_value();
-  let font_size = (state.font_size_px)();
-  let line_height = (state.line_height)();
-  let max_width = (state.max_width_px)();
+  let prefs = state.prefs.read().clone();
+  let font_css = prefs.font_family.css_value();
+  let font_size = prefs.font_size_px;
+  let line_height = prefs.line_height;
+  let max_width = prefs.max_width_px;
+  let para_spacing = prefs.paragraph_spacing_em;
+  let text_indent = prefs.text_indent_em;
+  let letter_spacing = prefs.letter_spacing_em;
+  let text_align = prefs.text_align.css_value();
+  let original_css_mode = prefs.render_mode == RenderMode::OriginalCss;
+  let custom_scoped_css = if prefs.custom_css.trim().is_empty() {
+    String::new()
+  } else {
+    scope_css(&prefs.custom_css, "", EPUB_ASSET_PREFIX, ".epub-chapter-body")
+  };
+
+  let body_class = format!(
+    "epub-chapter-body mx-auto{}{}",
+    if original_css_mode { " epub-original-css" } else { "" },
+    if prefs.code_highlight { "" } else { " epub-no-syntax" }
+  );
+
   let tool_mode = (state.active_tool)();
   let tool_attr = match tool_mode {
     ReaderToolMode::Select => "select",
@@ -308,7 +332,7 @@ pub fn ReaderPane() -> Element {
   };
 
   let body_style = format!(
-    "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px;"
+    "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px; --epub-para-spacing: {para_spacing}em; --epub-text-indent: {text_indent}em; --epub-letter-spacing: {letter_spacing}em; --epub-text-align: {text_align};"
   );
 
   // Helper closure to create a text annotation from current selection.
@@ -390,10 +414,18 @@ pub fn ReaderPane() -> Element {
                 span { class: "shrink-0 tabular-nums", "{chapter_idx + 1} / {total_chapters}" }
               }
 
-              // Sanitized EPUB XHTML body
+              // Optional scoped original EPUB chapter CSS + user Custom CSS
+              if original_css_mode && !chapter_scoped_css.is_empty() {
+                style { dangerous_inner_html: "{chapter_scoped_css}" }
+              }
+              if !custom_scoped_css.is_empty() {
+                style { dangerous_inner_html: "{custom_scoped_css}" }
+              }
+
+              // Sanitized EPUB XHTML body (with syntax-highlighted code blocks)
               article {
                 id: "epub-chapter-body",
-                class: "epub-chapter-body mx-auto",
+                class: "{body_class}",
                 style: "{body_style}",
                 dangerous_inner_html: "{chapter_html}",
               }

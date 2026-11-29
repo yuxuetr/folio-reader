@@ -1,0 +1,239 @@
+//! Reader typography, rendering mode, syntax highlighting, and directory preferences
+//! with atomic JSON persistence under `~/.local/share/epub-reader/preferences.json`.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderTheme {
+  #[default]
+  Light,
+  Sepia,
+  Dark,
+}
+
+impl ReaderTheme {
+  pub fn root_class(self) -> &'static str {
+    match self {
+      Self::Light => "theme-light",
+      Self::Sepia => "theme-sepia",
+      Self::Dark => "dark theme-dark",
+    }
+  }
+
+  pub fn label_zh(self) -> &'static str {
+    match self {
+      Self::Light => "明亮",
+      Self::Sepia => "护眼纸",
+      Self::Dark => "暗黑",
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderMode {
+  /// Clean reader-owned typography ignoring publisher stylesheets.
+  #[default]
+  Reflowed,
+  /// Keeps publisher chapter stylesheets scoped inside `.epub-chapter-body.epub-original-css`.
+  OriginalCss,
+}
+
+impl RenderMode {
+  pub fn label_zh(self) -> &'static str {
+    match self {
+      Self::Reflowed => "精排模式",
+      Self::OriginalCss => "原书样式",
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderFont {
+  #[default]
+  Serif,
+  Sans,
+  Kai,
+  Mono,
+}
+
+impl ReaderFont {
+  pub fn css_value(self) -> &'static str {
+    match self {
+      Self::Serif => r#""Songti SC", "Noto Serif CJK SC", "Iowan Old Style", Georgia, serif"#,
+      Self::Sans => r#"-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif"#,
+      Self::Kai => r#""Kaiti SC", "STKaiti", "LXGW WenKai", "Iowan Old Style", serif"#,
+      Self::Mono => r#""SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace"#,
+    }
+  }
+
+  pub fn from_key(key: &str) -> Self {
+    match key {
+      "sans" => Self::Sans,
+      "kai" => Self::Kai,
+      "mono" => Self::Mono,
+      _ => Self::Serif,
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderTextAlign {
+  #[default]
+  Justify,
+  Left,
+}
+
+impl ReaderTextAlign {
+  pub fn css_value(self) -> &'static str {
+    match self {
+      Self::Justify => "justify",
+      Self::Left => "left",
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderPrefs {
+  pub theme: ReaderTheme,
+  pub render_mode: RenderMode,
+  pub code_highlight: bool,
+  pub font_family: ReaderFont,
+  pub font_size_px: f64,
+  pub line_height: f64,
+  pub max_width_px: f64,
+  pub paragraph_spacing_em: f64,
+  pub text_indent_em: f64,
+  pub letter_spacing_em: f64,
+  pub text_align: ReaderTextAlign,
+  pub custom_css: String,
+  pub last_open_dir: Option<String>,
+}
+
+impl Default for ReaderPrefs {
+  fn default() -> Self {
+    Self {
+      theme: ReaderTheme::Light,
+      render_mode: RenderMode::Reflowed,
+      code_highlight: true,
+      font_family: ReaderFont::Serif,
+      font_size_px: 18.0,
+      line_height: 1.75,
+      max_width_px: 740.0,
+      paragraph_spacing_em: 1.05,
+      text_indent_em: 0.0,
+      letter_spacing_em: 0.0,
+      text_align: ReaderTextAlign::Justify,
+      custom_css: String::new(),
+      last_open_dir: None,
+    }
+  }
+}
+
+impl ReaderPrefs {
+  /// Returns the preferred starting directory for the native EPUB file picker.
+  pub fn preferred_open_dir(&self) -> Option<PathBuf> {
+    if let Some(ref dir) = self.last_open_dir {
+      let path = PathBuf::from(dir);
+      if path.is_dir() {
+        return Some(path);
+      }
+    }
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    let ebooks = home.join("ebooks");
+    if ebooks.is_dir() {
+      return Some(ebooks);
+    }
+    Some(home)
+  }
+
+  /// Resets typography & render preferences while keeping `last_open_dir`.
+  pub fn reset_typography(&mut self) {
+    let saved_dir = self.last_open_dir.clone();
+    *self = Self {
+      last_open_dir: saved_dir,
+      ..Self::default()
+    };
+  }
+}
+
+#[derive(Debug, Clone)]
+pub struct PrefsStore {
+  path: PathBuf,
+}
+
+impl PrefsStore {
+  pub fn default_location() -> Self {
+    let path = env::var_os("HOME")
+      .map(PathBuf::from)
+      .unwrap_or_else(|| PathBuf::from("."))
+      .join(".local")
+      .join("share")
+      .join("epub-reader")
+      .join("preferences.json");
+    Self { path }
+  }
+
+  #[cfg(test)]
+  pub fn with_path(path: PathBuf) -> Self {
+    Self { path }
+  }
+
+  pub fn load(&self) -> ReaderPrefs {
+    let Ok(raw) = fs::read_to_string(&self.path) else {
+      return ReaderPrefs::default();
+    };
+    serde_json::from_str::<ReaderPrefs>(&raw).unwrap_or_default()
+  }
+
+  pub fn save(&self, prefs: &ReaderPrefs) -> io::Result<()> {
+    if let Some(parent) = self.path.parent()
+      && !parent.as_os_str().is_empty()
+    {
+      fs::create_dir_all(parent)?;
+    }
+    let tmp = self.path.with_extension("json.tmp");
+    let serialized = serde_json::to_string_pretty(prefs)
+      .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    fs::write(&tmp, serialized)?;
+    fs::rename(&tmp, &self.path)?;
+    Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn prefs_store_roundtrips_typography_and_render_mode() {
+    let path = env::temp_dir().join(format!("epub-reader-prefs-test-{}.json", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let store = PrefsStore::with_path(path.clone());
+
+    let mut prefs = ReaderPrefs::default();
+    prefs.theme = ReaderTheme::Sepia;
+    prefs.render_mode = RenderMode::OriginalCss;
+    prefs.code_highlight = false;
+    prefs.text_indent_em = 2.0;
+    prefs.paragraph_spacing_em = 1.4;
+    prefs.letter_spacing_em = 0.04;
+    prefs.custom_css = "p { line-height: 2; }".to_string();
+    prefs.last_open_dir = Some("/tmp".to_string());
+
+    store.save(&prefs).expect("prefs save should succeed");
+    let loaded = store.load();
+    assert_eq!(loaded, prefs);
+
+    let _ = fs::remove_file(&path);
+  }
+}
