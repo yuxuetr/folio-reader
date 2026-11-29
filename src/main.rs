@@ -17,6 +17,9 @@ const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const READER_CSS: Asset = asset!("/assets/reader.css");
 
 fn main() {
+  #[cfg(target_os = "macos")]
+  reexec_without_polluted_dyld();
+
   let window = WindowBuilder::new()
     .with_title("EPUB Reader · Mac Preview Annotations")
     .with_inner_size(LogicalSize::new(1360.0, 860.0))
@@ -24,6 +27,37 @@ fn main() {
 
   let config = Config::new().with_window(window);
   dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
+}
+
+/// On macOS, inheriting `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` (e.g. pointing at
+/// `/opt/homebrew/lib`) causes Apple's `ImageIO` / `ShareKit` inside `WKWebView`
+/// to bind Homebrew's `libpng`/`libtiff`/`libjpeg` instead of the system dyld
+/// shared cache, crashing with `EXC_ARM_DA_ALIGN` (`0xbad4007`).
+/// Re-execing in place (preserving PID for `dx serve`) clears those vars before
+/// AppKit/WebKit initialize.
+#[cfg(target_os = "macos")]
+fn reexec_without_polluted_dyld() {
+  use std::os::unix::process::CommandExt;
+
+  if std::env::var_os("EPUB_READER_CLEAN_DYLD").is_some() {
+    return;
+  }
+  let polluted = std::env::var_os("LD_LIBRARY_PATH").is_some()
+    || std::env::var_os("DYLD_LIBRARY_PATH").is_some()
+    || std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH").is_some();
+  if !polluted {
+    return;
+  }
+  if let Ok(exe) = std::env::current_exe() {
+    let mut cmd = std::process::Command::new(exe);
+    cmd
+      .args(std::env::args_os().skip(1))
+      .env_remove("LD_LIBRARY_PATH")
+      .env_remove("DYLD_LIBRARY_PATH")
+      .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+      .env("EPUB_READER_CLEAN_DYLD", "1");
+    let _ = cmd.exec();
+  }
 }
 
 #[component]
