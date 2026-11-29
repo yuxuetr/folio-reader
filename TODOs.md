@@ -42,3 +42,13 @@
 - [x] **Task 20** *(DONE)*: Support drag-and-drop EPUB opening & external browser links — handle `WindowEvent::DroppedFile` in `main.rs` and intercept `http(s)://`/`mailto:` links in `reader_bridge.js` to open via system default browser (`src/main.rs`, `assets/reader_bridge.js`, `src/components/reader_pane.rs`)
 - [x] **Task 21** *(DONE)*: Add reliable global shortcuts, layout persistence & undo delete — bind `window`-level shortcuts (`⌘K`/`⌘O`/`⌘[`/`⌘]`/`⌘1-5`/`⌘+`/`⌘-`/`⌘0`/`⌘\`/`⌘⇧\`/`⌘Enter` note save) skipping form inputs, persist sidebar visibility & panel widths in `ReaderPrefs`, surface disk-save errors, and add 3s Toast Undo for deleted annotations (`src/prefs.rs`, `src/state.rs`, `assets/reader_bridge.js`, `src/components/app_shell.rs`, `src/components/reader_pane.rs`, `src/components/annotation_panel.rs`)
 - [x] **Task 22** *(DONE)*: Polish cover thumbnail, dark original-CSS readability & release slimming — render optional book cover thumbnail in `TocSidebar`, add dark-mode readability safeguards for `.epub-original-css`, configure `[profile.release]` (`lto = "thin"`, `strip = true`), and verify tests, Clippy, and macOS bundle (`src/components/toc_sidebar.rs`, `assets/reader.css`, `Cargo.toml`, `scripts/install-macos.sh`)
+
+## Phase 8: Batch 1 — PDF Core Engine, Streaming & Viewport
+
+- [ ] **Task 23** *(TODO)*: Vendor minimal offline PDF.js (`pdf.min.mjs`, `pdf.worker.min.mjs`) & compressed `cmaps.zip`, add `src/pdf/` (`PdfDoc`, stable fingerprint, HTTP Range reader, cmap zip reader) and `BookDocument::{Epub, Pdf}` unification (`assets/pdfjs/`, `src/pdf/`, `src/state.rs`, `src/main.rs`)
+- [ ] **Task 24** *(TODO)*: Build virtualized PDF.js viewer (`assets/pdf_viewer.js`, `assets/reader.css`), `/pdf-res/` custom protocol with `206 Partial Content` Range streaming, PDF zoom/dark-filter controls in `TypographyPopover`, and PDF outline/page navigation in `TocSidebar` & `AppShell`
+
+## Phase 9: Batch 2 — PDF Annotations, Unified Search, Export & Packaging
+
+- [ ] **Task 25** *(TODO)*: Extend `AnnotationTarget` with `PdfText` & `PdfArea` normalized-rect anchors, wire Mac Preview 5-color highlights/underlines/wavy/inline-box/area-box/callout replay in PDF pages, and support page-ordered Markdown export (`src/annotation/`, `assets/pdf_viewer.js`, `src/components/reader_pane.rs`, `src/components/annotation_panel.rs`)
+- [ ] **Task 26** *(TODO)*: Add unified `Cmd+K` PDF full-text & annotation search with jump-to-page match flash, `.pdf` file picker / drag-drop / CLI / macOS `Info.plist` Open-With support, update READMEs, and verify tests, Clippy & release bundle size
