@@ -5,14 +5,15 @@ pub mod highlight;
 pub mod parser;
 pub mod sanitize;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::fs;
+use std::fs::File;
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub use parser::EPUB_ASSET_PREFIX;
 
@@ -81,9 +82,12 @@ pub struct SpineChapter {
   pub index: usize,
   pub href: String,
   pub title: String,
-  pub raw_html: String,
   pub sanitized_html: String,
-  pub scoped_css: String,
+  /// Normalized archive paths of external stylesheets linked by this chapter
+  /// (resolved against `EpubBook::stylesheets` to avoid duplicating shared CSS).
+  pub linked_css: Vec<String>,
+  /// Scoped `<style>` blocks embedded inline within this specific chapter.
+  pub inline_scoped_css: String,
   pub plain_text: String,
 }
 
@@ -93,6 +97,74 @@ pub struct ResourceData {
   pub bytes: Vec<u8>,
 }
 
+/// Bounded FIFO resource cache so on-demand disk reads stay fast without
+/// pinning hundreds of megabytes of unread EPUB images in memory.
+const RESOURCE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const RESOURCE_CACHE_MAX_ENTRIES: usize = 48;
+
+#[derive(Default)]
+pub(crate) struct ResourceCache {
+  entries: HashMap<String, ResourceData>,
+  order: VecDeque<String>,
+  total_bytes: usize,
+}
+
+impl ResourceCache {
+  fn get(&self, key: &str) -> Option<ResourceData> {
+    self.entries.get(key).cloned()
+  }
+
+  fn insert(&mut self, key: String, data: ResourceData) {
+    let size = data.bytes.len();
+    if size > RESOURCE_CACHE_MAX_BYTES {
+      return;
+    }
+    if let Some(old) = self.entries.remove(&key) {
+      self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
+      self.order.retain(|k| k != &key);
+    }
+    while (self.total_bytes + size > RESOURCE_CACHE_MAX_BYTES
+      || self.entries.len() >= RESOURCE_CACHE_MAX_ENTRIES)
+      && let Some(evicted_key) = self.order.pop_front()
+    {
+      if let Some(evicted) = self.entries.remove(&evicted_key) {
+        self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+      }
+    }
+    self.total_bytes += size;
+    self.order.push_back(key.clone());
+    self.entries.insert(key, data);
+  }
+}
+
+pub(crate) enum ResourceBacking {
+  Memory(HashMap<String, ResourceData>),
+  ZipFile {
+    archive: Mutex<ZipArchive<File>>,
+    mime_types: HashMap<String, String>,
+    cache: Mutex<ResourceCache>,
+  },
+  Dir {
+    root: PathBuf,
+    mime_types: HashMap<String, String>,
+    cache: Mutex<ResourceCache>,
+  },
+}
+
+impl fmt::Debug for ResourceBacking {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Memory(map) => f.debug_tuple("Memory").field(&map.len()).finish(),
+      Self::ZipFile { mime_types, .. } => f.debug_tuple("ZipFile").field(&mime_types.len()).finish(),
+      Self::Dir { root, mime_types, .. } => f
+        .debug_struct("Dir")
+        .field("root", root)
+        .field("entries", &mime_types.len())
+        .finish(),
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
   pub chapter_index: usize,
@@ -100,27 +172,63 @@ pub struct SearchHit {
   pub snippet: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct EpubBook {
   pub metadata: BookMetadata,
   pub toc: Vec<TocItem>,
   pub chapters: Vec<SpineChapter>,
-  pub resources: HashMap<String, ResourceData>,
+  /// Deduplicated scoped publisher stylesheets keyed by normalized archive path.
+  pub stylesheets: HashMap<String, String>,
+  pub(crate) resources: ResourceBacking,
 }
 
 impl EpubBook {
+  /// Minimal empty fallback when demo book construction fails unexpectedly.
+  pub fn empty_fallback() -> Self {
+    Self {
+      metadata: BookMetadata {
+        id: "empty-book".to_string(),
+        title: "Folio".to_string(),
+        authors: Vec::new(),
+        language: "zh-CN".to_string(),
+        cover_href: None,
+      },
+      toc: Vec::new(),
+      chapters: Vec::new(),
+      stylesheets: HashMap::new(),
+      resources: ResourceBacking::Memory(HashMap::new()),
+    }
+  }
+
   /// Loads and parses an `.epub` archive or Apple Books unpacked `.epub` directory from disk.
+  /// Streams ZIP entries directly from disk and loads embedded media lazily on demand.
   pub fn from_path(path: &Path) -> Result<Self, EpubError> {
     if path.is_dir() {
       return parser::parse_epub_dir(path);
     }
-    let bytes = fs::read(path)?;
-    Self::from_bytes(&bytes)
+    parser::parse_epub_file(path)
   }
 
   /// Parses an `.epub` archive from in-memory bytes.
   pub fn from_bytes(bytes: &[u8]) -> Result<Self, EpubError> {
     parser::parse_epub_bytes(bytes)
+  }
+
+  /// Assembles the deduplicated scoped publisher CSS for a given chapter index.
+  pub fn chapter_scoped_css(&self, chapter_idx: usize) -> String {
+    let Some(ch) = self.chapters.get(chapter_idx) else {
+      return String::new();
+    };
+    let mut out = String::new();
+    for path in &ch.linked_css {
+      if let Some(css) = self.stylesheets.get(path) {
+        out.push_str(css);
+      }
+    }
+    if !ch.inline_scoped_css.is_empty() {
+      out.push_str(&ch.inline_scoped_css);
+    }
+    out
   }
 
   /// Resolves a normalized chapter archive href to its spine index.
@@ -140,18 +248,68 @@ impl EpubBook {
       })
   }
 
-  /// Looks up an embedded resource (image, SVG, font) by normalized archive path.
-  pub fn resource(&self, raw_path: &str) -> Option<&ResourceData> {
+  /// Looks up an embedded resource (image, SVG, font) by normalized archive path,
+  /// reading lazily from disk with a bounded in-memory cache for file/directory books.
+  pub fn resource(&self, raw_path: &str) -> Option<ResourceData> {
     let decoded = sanitize::percent_decode(raw_path);
     let normalized = sanitize::normalize_archive_path(&decoded);
-    self.resources.get(&normalized).or_else(|| {
-      let lower = normalized.to_ascii_lowercase();
-      self
-        .resources
-        .iter()
-        .find(|(k, _)| k.to_ascii_lowercase() == lower)
-        .map(|(_, v)| v)
-    })
+    match &self.resources {
+      ResourceBacking::Memory(map) => map
+        .get(&normalized)
+        .or_else(|| {
+          let lower = normalized.to_ascii_lowercase();
+          map
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == lower)
+            .map(|(_, v)| v)
+        })
+        .cloned(),
+      ResourceBacking::ZipFile {
+        archive,
+        mime_types,
+        cache,
+      } => {
+        if let Ok(guard) = cache.lock()
+          && let Some(hit) = guard.get(&normalized)
+        {
+          return Some(hit);
+        }
+        let bytes = archive
+          .lock()
+          .ok()
+          .and_then(|mut zip| parser::read_zip_entry_bytes(&mut zip, &normalized).ok())?;
+        let mime = lookup_mime(mime_types, &normalized);
+        let data = ResourceData {
+          mime_type: mime,
+          bytes,
+        };
+        if let Ok(mut guard) = cache.lock() {
+          guard.insert(normalized, data.clone());
+        }
+        Some(data)
+      }
+      ResourceBacking::Dir {
+        root,
+        mime_types,
+        cache,
+      } => {
+        if let Ok(guard) = cache.lock()
+          && let Some(hit) = guard.get(&normalized)
+        {
+          return Some(hit);
+        }
+        let bytes = parser::read_dir_entry_bytes(root, &normalized).ok()?;
+        let mime = lookup_mime(mime_types, &normalized);
+        let data = ResourceData {
+          mime_type: mime,
+          bytes,
+        };
+        if let Ok(mut guard) = cache.lock() {
+          guard.insert(normalized, data.clone());
+        }
+        Some(data)
+      }
+    }
   }
 
   /// Searches plain text across all chapters and returns context snippets.
@@ -190,6 +348,20 @@ impl EpubBook {
     let bytes = build_demo_epub_bytes()?;
     Self::from_bytes(&bytes)
   }
+}
+
+fn lookup_mime(mime_types: &HashMap<String, String>, normalized: &str) -> String {
+  if let Some(m) = mime_types.get(normalized) {
+    return m.clone();
+  }
+  let lower = normalized.to_ascii_lowercase();
+  if let Some((_, m)) = mime_types
+    .iter()
+    .find(|(k, _)| k.to_ascii_lowercase() == lower)
+  {
+    return m.clone();
+  }
+  parser::guess_mime_from_path(normalized).to_string()
 }
 
 fn extract_snippet(text: &str, byte_index: usize, needle_len: usize) -> String {
@@ -438,6 +610,8 @@ pub fn summarize(anchor: &amp;TextAnchor) -&gt; String {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+
   use super::*;
 
   #[test]
@@ -563,5 +737,68 @@ mod tests {
     assert!(book.chapters[0].plain_text.contains("Works from directory!"));
 
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn streams_zip_from_disk_lazily_and_deduplicates_shared_css() {
+    let epub_path = std::env::temp_dir().join(format!("folio-lazy-zip-test-{}.epub", std::process::id()));
+    let _ = fs::remove_file(&epub_path);
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+      let mut zip = ZipWriter::new(&mut cursor);
+      let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+      zip.start_file("META-INF/container.xml", opts).unwrap();
+      zip
+        .write_all(br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#)
+        .unwrap();
+      zip.start_file("OEBPS/content.opf", opts).unwrap();
+      zip
+        .write_all(
+          br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Lazy Zip Test</dc:title>
+              <dc:identifier>id-lazy-zip</dc:identifier>
+            </metadata>
+            <manifest>
+              <item id="css" href="Styles/shared.css" media-type="text/css"/>
+              <item id="img" href="Images/dot.svg" media-type="image/svg+xml"/>
+              <item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/>
+              <item id="c2" href="Text/c2.xhtml" media-type="application/xhtml+xml"/>
+            </manifest>
+            <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+          </package>"#,
+        )
+        .unwrap();
+      zip.start_file("OEBPS/Styles/shared.css", opts).unwrap();
+      zip.write_all(b"p { line-height: 1.8; }").unwrap();
+      zip.start_file("OEBPS/Images/dot.svg", opts).unwrap();
+      zip.write_all(b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+      zip.start_file("OEBPS/Text/c1.xhtml", opts).unwrap();
+      zip
+        .write_all(br#"<html><head><link rel="stylesheet" href="../Styles/shared.css"/></head><body><p>One</p></body></html>"#)
+        .unwrap();
+      zip.start_file("OEBPS/Text/c2.xhtml", opts).unwrap();
+      zip
+        .write_all(br#"<html><head><link rel="stylesheet" href="../Styles/shared.css"/></head><body><p>Two</p></body></html>"#)
+        .unwrap();
+      zip.finish().unwrap();
+    }
+    fs::write(&epub_path, cursor.into_inner()).unwrap();
+
+    let book = EpubBook::from_path(&epub_path).expect("lazy zip EPUB should parse");
+    // Shared stylesheet parsed and stored only once.
+    assert_eq!(book.stylesheets.len(), 1);
+    assert!(book.chapter_scoped_css(0).contains("line-height: 1.8"));
+    assert_eq!(book.chapter_scoped_css(0), book.chapter_scoped_css(1));
+
+    // Lazy resource lookup serves on demand and caches cleanly.
+    let img = book
+      .resource("OEBPS/Images/dot.svg")
+      .expect("resource should load lazily from zip");
+    assert_eq!(img.mime_type, "image/svg+xml");
+    assert!(img.bytes.starts_with(b"<svg"));
+
+    let _ = fs::remove_file(&epub_path);
   }
 }

@@ -2,16 +2,20 @@
 //! -> container.xml -> OPF -> nav.xhtml / toc.ncx).
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::{Cursor, Read};
+use std::fs::{self, File};
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
 use super::css_scope::{extract_chapter_css_sources, scope_css};
 use super::sanitize::{normalize_archive_path, prepare_chapter_html, resolve_archive_href};
-use super::{BookMetadata, EpubBook, EpubError, ResourceData, SpineChapter, TocItem};
+use super::{
+  BookMetadata, EpubBook, EpubError, ResourceBacking, ResourceCache, ResourceData, SpineChapter,
+  TocItem,
+};
 
 #[derive(Debug, Clone)]
 struct ManifestItem {
@@ -21,7 +25,8 @@ struct ManifestItem {
 }
 
 enum ArchiveSource<'a> {
-  Zip(ZipArchive<Cursor<&'a [u8]>>, usize),
+  ZipBytes(ZipArchive<Cursor<&'a [u8]>>, usize),
+  ZipFile(ZipArchive<File>, usize),
   Dir(PathBuf),
 }
 
@@ -29,8 +34,9 @@ impl ArchiveSource<'_> {
   fn read_bytes(&mut self, path: &str) -> Result<Vec<u8>, EpubError> {
     let normalized = normalize_archive_path(path);
     match self {
-      Self::Zip(archive, _) => read_zip_bytes(archive, &normalized),
-      Self::Dir(root) => read_dir_bytes(root, &normalized),
+      Self::ZipBytes(archive, _) => read_zip_entry_bytes(archive, &normalized),
+      Self::ZipFile(archive, _) => read_zip_entry_bytes(archive, &normalized),
+      Self::Dir(root) => read_dir_entry_bytes(root, &normalized),
     }
   }
 
@@ -43,7 +49,7 @@ impl ArchiveSource<'_> {
 
   fn size_hint(&self) -> usize {
     match self {
-      Self::Zip(_, len) => *len,
+      Self::ZipBytes(_, len) | Self::ZipFile(_, len) => *len,
       Self::Dir(root) => root.to_string_lossy().len(),
     }
   }
@@ -52,21 +58,32 @@ impl ArchiveSource<'_> {
 /// Asset URL prefix served by the Dioxus Desktop custom asset handler.
 pub const EPUB_ASSET_PREFIX: &str = "/epub-res";
 
-/// Parses an EPUB 2/3 archive from raw ZIP bytes.
+/// Parses an EPUB 2/3 archive from raw ZIP bytes (loads resources into memory).
 pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
   let cursor = Cursor::new(bytes);
   let archive = ZipArchive::new(cursor)?;
-  let mut source = ArchiveSource::Zip(archive, bytes.len());
-  parse_epub_source(&mut source)
+  let source = ArchiveSource::ZipBytes(archive, bytes.len());
+  parse_epub_source(source)
 }
 
-/// Parses an unpacked Apple Books-style `.epub` directory package from disk.
+/// Parses an EPUB 2/3 archive directly from a disk file handle (streaming ZIP,
+/// lazy on-demand resource loading with bounded cache).
+pub fn parse_epub_file(path: &Path) -> Result<EpubBook, EpubError> {
+  let file = File::open(path)?;
+  let file_len = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
+  let archive = ZipArchive::new(file)?;
+  let source = ArchiveSource::ZipFile(archive, file_len);
+  parse_epub_source(source)
+}
+
+/// Parses an unpacked Apple Books-style `.epub` directory package from disk
+/// (lazy on-demand resource loading with bounded cache).
 pub fn parse_epub_dir(dir: &Path) -> Result<EpubBook, EpubError> {
-  let mut source = ArchiveSource::Dir(dir.to_path_buf());
-  parse_epub_source(&mut source)
+  let source = ArchiveSource::Dir(dir.to_path_buf());
+  parse_epub_source(source)
 }
 
-fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubError> {
+fn parse_epub_source(mut source: ArchiveSource<'_>) -> Result<EpubBook, EpubError> {
   let container_xml = source.read_string("META-INF/container.xml")?;
   let opf_path = parse_container_rootfile(&container_xml)?;
   let opf_xml = source.read_string(&opf_path)?;
@@ -210,24 +227,34 @@ fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubErr
   let mut toc_labels: HashMap<String, String> = HashMap::new();
   collect_toc_labels(&toc, &mut toc_labels);
 
-  // Load spine chapters.
+  // Load spine chapters and deduplicate external stylesheet parsing/storage.
   let mut chapters = Vec::with_capacity(spine_items.len());
+  let mut stylesheets: HashMap<String, String> = HashMap::new();
   for (index, item) in spine_items.iter().enumerate() {
     let raw_html = source.read_string(&item.href)?;
     let (linked_css_paths, inline_css_blocks) = extract_chapter_css_sources(&raw_html, &item.href);
-    let mut scoped_css = String::new();
+
+    let mut linked_css = Vec::with_capacity(linked_css_paths.len());
     for css_path in linked_css_paths {
-      if let Ok(css_raw) = source.read_string(&css_path) {
-        scoped_css.push_str(&scope_css(
+      if !stylesheets.contains_key(&css_path)
+        && let Ok(css_raw) = source.read_string(&css_path)
+      {
+        let scoped = scope_css(
           &css_raw,
           &css_path,
           EPUB_ASSET_PREFIX,
           ".epub-chapter-body.epub-original-css",
-        ));
+        );
+        stylesheets.insert(css_path.clone(), scoped);
+      }
+      if stylesheets.contains_key(&css_path) {
+        linked_css.push(css_path);
       }
     }
+
+    let mut inline_scoped_css = String::new();
     for block in inline_css_blocks {
-      scoped_css.push_str(&scope_css(
+      inline_scoped_css.push_str(&scope_css(
         &block,
         &item.href,
         EPUB_ASSET_PREFIX,
@@ -246,9 +273,9 @@ fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubErr
       index,
       href: item.href.clone(),
       title: chapter_title,
-      raw_html,
       sanitized_html: prepared.html,
-      scoped_css,
+      linked_css,
+      inline_scoped_css,
       plain_text: prepared.plain_text,
     });
   }
@@ -267,31 +294,6 @@ fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubErr
       .collect();
   }
 
-  // Load non-HTML resources (images, SVG, fonts, CSS) into memory for instant serving.
-  let mut resources: HashMap<String, ResourceData> = HashMap::new();
-  for item in manifest.values() {
-    if item.media_type == "application/xhtml+xml"
-      || item.media_type == "text/html"
-      || item.media_type == "application/x-dtbncx+xml"
-    {
-      continue;
-    }
-    if let Ok(data) = source.read_bytes(&item.href) {
-      let mime = if item.media_type.is_empty() {
-        guess_mime_from_path(&item.href).to_string()
-      } else {
-        item.media_type.clone()
-      };
-      resources.insert(
-        item.href.clone(),
-        ResourceData {
-          mime_type: mime,
-          bytes: data,
-        },
-      );
-    }
-  }
-
   if title.is_empty() {
     title = chapters
       .first()
@@ -301,6 +303,47 @@ fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubErr
 
   let book_id = compute_book_fingerprint(&identifier, &title, chapters.len(), source.size_hint());
   let _ = manifest.values().map(|m| &m.properties);
+
+  // Build resource backing: disk-backed ZIP/Dir books load media lazily on demand
+  // with a bounded cache; in-memory byte buffers keep resources in RAM.
+  let resources = match source {
+    ArchiveSource::ZipBytes(mut archive, _) => {
+      let mut map: HashMap<String, ResourceData> = HashMap::new();
+      for item in manifest.values() {
+        if is_skipped_manifest_resource(&item.media_type) {
+          continue;
+        }
+        let normalized = normalize_archive_path(&item.href);
+        if let Ok(data) = read_zip_entry_bytes(&mut archive, &normalized) {
+          let mime = effective_mime(&item.media_type, &item.href);
+          map.insert(
+            item.href.clone(),
+            ResourceData {
+              mime_type: mime,
+              bytes: data,
+            },
+          );
+        }
+      }
+      ResourceBacking::Memory(map)
+    }
+    ArchiveSource::ZipFile(archive, _) => {
+      let mime_types = build_mime_map(&manifest);
+      ResourceBacking::ZipFile {
+        archive: Mutex::new(archive),
+        mime_types,
+        cache: Mutex::new(ResourceCache::default()),
+      }
+    }
+    ArchiveSource::Dir(root) => {
+      let mime_types = build_mime_map(&manifest);
+      ResourceBacking::Dir {
+        root,
+        mime_types,
+        cache: Mutex::new(ResourceCache::default()),
+      }
+    }
+  };
 
   Ok(EpubBook {
     metadata: BookMetadata {
@@ -312,8 +355,34 @@ fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubErr
     },
     toc,
     chapters,
+    stylesheets,
     resources,
   })
+}
+
+fn is_skipped_manifest_resource(media_type: &str) -> bool {
+  media_type == "application/xhtml+xml"
+    || media_type == "text/html"
+    || media_type == "application/x-dtbncx+xml"
+}
+
+fn effective_mime(media_type: &str, href: &str) -> String {
+  if media_type.is_empty() {
+    guess_mime_from_path(href).to_string()
+  } else {
+    media_type.to_string()
+  }
+}
+
+fn build_mime_map(manifest: &HashMap<String, ManifestItem>) -> HashMap<String, String> {
+  let mut mime_types = HashMap::new();
+  for item in manifest.values() {
+    if is_skipped_manifest_resource(&item.media_type) {
+      continue;
+    }
+    mime_types.insert(item.href.clone(), effective_mime(&item.media_type, &item.href));
+  }
+  mime_types
 }
 
 fn parse_container_rootfile(container_xml: &str) -> Result<String, EpubError> {
@@ -491,8 +560,8 @@ fn collect_toc_labels(items: &[TocItem], map: &mut HashMap<String, String>) {
   }
 }
 
-fn read_zip_bytes(
-  archive: &mut ZipArchive<Cursor<&[u8]>>,
+pub(crate) fn read_zip_entry_bytes<R: Read + Seek>(
+  archive: &mut ZipArchive<R>,
   normalized: &str,
 ) -> Result<Vec<u8>, EpubError> {
   let target_name = if archive.index_for_name(normalized).is_some() {
@@ -514,7 +583,7 @@ fn read_zip_bytes(
   Ok(buf)
 }
 
-fn read_dir_bytes(root: &Path, normalized: &str) -> Result<Vec<u8>, EpubError> {
+pub(crate) fn read_dir_entry_bytes(root: &Path, normalized: &str) -> Result<Vec<u8>, EpubError> {
   let candidate = root.join(normalized);
   if candidate.is_file() {
     return Ok(fs::read(candidate)?);
@@ -574,7 +643,7 @@ fn compute_book_fingerprint(
   format!("book-{hash:016x}")
 }
 
-fn guess_mime_from_path(path: &str) -> &'static str {
+pub(crate) fn guess_mime_from_path(path: &str) -> &'static str {
   let lower = path.to_ascii_lowercase();
   if lower.ends_with(".png") {
     "image/png"

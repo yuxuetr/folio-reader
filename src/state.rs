@@ -18,12 +18,16 @@ pub enum ReaderToolMode {
 }
 
 /// Shared backing store for the desktop custom asset handler (`/epub-res/...`).
-pub type SharedBookHandle = Arc<RwLock<EpubBook>>;
+/// Uses `Arc<EpubBook>` so the UI state and custom protocol handler share a single
+/// allocation without cloning megabytes of chapters or resources.
+pub type SharedBookHandle = Arc<RwLock<Arc<EpubBook>>>;
 
 /// Application-wide reader state provided through Dioxus context.
 #[derive(Clone, Copy)]
 pub struct ReaderState {
-  pub book: Signal<EpubBook>,
+  pub book: Signal<Arc<EpubBook>>,
+  pub is_loading_book: Signal<bool>,
+  pub loading_seq: Signal<u64>,
   pub chapter_index: Signal<usize>,
   pub pending_fragment: Signal<Option<String>>,
   pub scroll_to_annotation: Signal<Option<String>>,
@@ -46,7 +50,7 @@ pub struct ReaderState {
 }
 
 impl ReaderState {
-  pub fn provide(initial_book: EpubBook, shared_book: SharedBookHandle) -> Self {
+  pub fn provide(initial_book: Arc<EpubBook>, shared_book: SharedBookHandle) -> Self {
     let store = AnnotationStore::default_location();
     let prefs_store = PrefsStore::default_location();
     let initial_prefs = prefs_store.load();
@@ -62,6 +66,8 @@ impl ReaderState {
 
     let state = Self {
       book: use_signal(|| initial_book),
+      is_loading_book: use_signal(|| false),
+      loading_seq: use_signal(|| 0),
       chapter_index: use_signal(|| initial_chapter),
       pending_fragment: use_signal(|| None),
       scroll_to_annotation: use_signal(|| None),
@@ -106,36 +112,53 @@ impl ReaderState {
     let _ = self.prefs_store.read().save(&snapshot);
   }
 
-  pub fn open_book_from_path(self, path: &Path) {
+  /// Opens an EPUB file or unpacked directory asynchronously on a blocking worker
+  /// thread so large archives never stall the UI thread.
+  pub fn open_book_from_path(mut self, path: &Path) {
     if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
       let dir_str = parent.to_string();
       self.update_prefs(|p| p.last_open_dir = Some(dir_str));
     }
-    match EpubBook::from_path(path) {
-      Ok(book) => {
-        let title = book.metadata.title.clone();
-        let authors = book.metadata.authors.join(", ");
-        let path_str = path.to_string_lossy().to_string();
-        self.update_prefs(|p| p.record_recent_book(title, authors, path_str));
-        self.load_book(book);
+    let path_owned = path.to_path_buf();
+    let seq = (self.loading_seq)().wrapping_add(1);
+    self.loading_seq.set(seq);
+    self.is_loading_book.set(true);
+
+    spawn(async move {
+      let parse_path = path_owned.clone();
+      let result = tokio::task::spawn_blocking(move || EpubBook::from_path(&parse_path)).await;
+      // Ignore stale completions if the user triggered another open while this one ran.
+      if (self.loading_seq)() != seq {
+        return;
       }
-      Err(err) => self.notify(format!("打开 EPUB 失败：{err}")),
-    }
+      self.is_loading_book.set(false);
+      match result {
+        Ok(Ok(book)) => {
+          let title = book.metadata.title.clone();
+          let authors = book.metadata.authors.join(", ");
+          let path_str = path_owned.to_string_lossy().to_string();
+          self.update_prefs(|p| p.record_recent_book(title, authors, path_str));
+          self.load_book(Arc::new(book));
+        }
+        Ok(Err(err)) => self.notify(format!("打开 EPUB 失败：{err}")),
+        Err(join_err) => self.notify(format!("解析任务异常：{join_err}")),
+      }
+    });
   }
 
   pub fn load_demo_book(self) {
     match EpubBook::demo_book() {
       Ok(book) => {
         self.update_prefs(|p| p.last_book_path = None);
-        self.load_book(book);
+        self.load_book(Arc::new(book));
       }
       Err(err) => self.notify(format!("加载示例书失败：{err}")),
     }
   }
 
-  pub fn load_book(mut self, new_book: EpubBook) {
+  pub fn load_book(mut self, new_book: Arc<EpubBook>) {
     if let Ok(mut guard) = self.shared_book.read().write() {
-      *guard = new_book.clone();
+      *guard = Arc::clone(&new_book);
     }
     let loaded = self
       .store

@@ -288,6 +288,15 @@ pub fn ReaderPane() -> Element {
     }
   });
 
+  let custom_scoped_css = use_memo(move || {
+    let raw = state.prefs.read().custom_css.clone();
+    if raw.trim().is_empty() {
+      String::new()
+    } else {
+      scope_css(&raw, "", EPUB_ASSET_PREFIX, ".epub-chapter-body")
+    }
+  });
+
   let book = state.book.read();
   let chapter_idx = (state.chapter_index)();
   let total_chapters = book.chapters.len();
@@ -298,10 +307,6 @@ pub fn ReaderPane() -> Element {
   let chapter_html = chapter
     .map(|c| c.sanitized_html.clone())
     .unwrap_or_default();
-  let chapter_scoped_css = chapter
-    .map(|c| c.scoped_css.clone())
-    .unwrap_or_default();
-  drop(book);
 
   let prefs = state.prefs.read().clone();
   let font_css = prefs.font_family.css_value();
@@ -315,11 +320,13 @@ pub fn ReaderPane() -> Element {
   let text_align = prefs.text_align.css_value();
   let original_css_mode = prefs.render_mode == RenderMode::OriginalCss;
   let custom_code_font_override = prefs.code_font != CodeFont::SfMono;
-  let custom_scoped_css = if prefs.custom_css.trim().is_empty() {
-    String::new()
+  let chapter_scoped_css = if original_css_mode {
+    book.chapter_scoped_css(chapter_idx)
   } else {
-    scope_css(&prefs.custom_css, "", EPUB_ASSET_PREFIX, ".epub-chapter-body")
+    String::new()
   };
+  drop(book);
+  let custom_scoped_css_str = custom_scoped_css.read().clone();
 
   let body_class = format!(
     "epub-chapter-body mx-auto{}{}{}",
@@ -421,8 +428,8 @@ pub fn ReaderPane() -> Element {
               if original_css_mode && !chapter_scoped_css.is_empty() {
                 style { dangerous_inner_html: "{chapter_scoped_css}" }
               }
-              if !custom_scoped_css.is_empty() {
-                style { dangerous_inner_html: "{custom_scoped_css}" }
+              if !custom_scoped_css_str.is_empty() {
+                style { dangerous_inner_html: "{custom_scoped_css_str}" }
               }
 
               // Sanitized EPUB XHTML body (with syntax-highlighted code blocks)

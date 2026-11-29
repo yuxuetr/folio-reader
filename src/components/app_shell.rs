@@ -170,8 +170,12 @@ pub fn AppShell() -> Element {
               }
             }
             Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4" }
-            span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
-              "{book_title}"
+            if (state.is_loading_book)() {
+              span { class: "text-xs font-medium text-muted-foreground", "正在打开…" }
+            } else {
+              span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
+                "{book_title}"
+              }
             }
           }
 

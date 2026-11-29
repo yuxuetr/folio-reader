@@ -138,7 +138,7 @@ fn App() -> Element {
         cli_path.to_string_lossy().to_string(),
       );
       let _ = prefs_store.save(&saved_prefs);
-      return book;
+      return Arc::new(book);
     }
 
     // Priority 2: Resume last-read local EPUB.
@@ -147,30 +147,19 @@ fn App() -> Element {
       if path.exists()
         && let Ok(book) = EpubBook::from_path(path)
       {
-        return book;
+        return Arc::new(book);
       }
     }
 
     // Priority 3: Built-in bilingual demo book.
-    EpubBook::demo_book().unwrap_or_else(|_| EpubBook {
-      metadata: crate::epub::BookMetadata {
-        id: "empty-book".to_string(),
-        title: "Folio".to_string(),
-        authors: Vec::new(),
-        language: "zh-CN".to_string(),
-        cover_href: None,
-      },
-      toc: Vec::new(),
-      chapters: Vec::new(),
-      resources: std::collections::HashMap::new(),
-    })
+    Arc::new(EpubBook::demo_book().unwrap_or_else(|_| EpubBook::empty_fallback()))
   });
 
   let shared_book: SharedBookHandle =
-    use_hook(|| Arc::new(RwLock::new(initial_book.clone())));
+    use_hook(|| Arc::new(RwLock::new(Arc::clone(&initial_book))));
 
   // Register custom asset handler so `/epub-res/<archive-path>` serves embedded
-  // EPUB images, SVGs, and fonts directly from memory without extracting to disk.
+  // EPUB images, SVGs, and fonts directly on demand without extracting to disk.
   let handler_book = shared_book.clone();
   let asset_mount = EPUB_ASSET_PREFIX.trim_start_matches('/');
   use_asset_handler(asset_mount, move |request, responder| {
@@ -181,10 +170,11 @@ fn App() -> Element {
       .or_else(|| raw_uri_path.strip_prefix('/'))
       .unwrap_or(raw_uri_path);
 
-    let found = handler_book
+    let book_arc = handler_book
       .read()
       .ok()
-      .and_then(|book| book.resource(rel_path).cloned());
+      .map(|guard| Arc::clone(&*guard));
+    let found = book_arc.and_then(|book| book.resource(rel_path));
 
     let response = match found {
       Some(res) => Response::builder()
