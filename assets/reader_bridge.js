@@ -1,0 +1,497 @@
+// EPUB Reader DOM Bridge
+// Handles:
+// 1. Text selection -> UTF-16 offset + W3C TextQuoteSelector + viewport rect
+// 2. Cross-node <mark> replay (Highlight / Solid Underline / Wavy / Inline Box) + note pins
+// 3. Drag-to-draw rectangular Area Box creation & block-anchored reflow positioning
+// 4. Internal EPUB link interception & smooth scroll-to-annotation / fragment
+
+(() => {
+  if (window.__epubReader) return;
+
+  const state = {
+    tool: "select",
+    color: "yellow",
+    textAnnotations: [],
+    areaAnnotations: [],
+    activeId: null,
+    emit: null,
+    observer: null,
+    drag: null,
+  };
+
+  function getBody() {
+    return document.getElementById("epub-chapter-body");
+  }
+
+  function getStage() {
+    return document.getElementById("epub-chapter-stage");
+  }
+
+  function getAreaLayer() {
+    return document.getElementById("epub-area-layer");
+  }
+
+  function emit(payload) {
+    if (typeof state.emit === "function") {
+      state.emit(payload);
+    }
+  }
+
+  // Unwrap all previously injected <mark class="epub-mark"> and note pins
+  // so UTF-16 offsets always run against pristine chapter text nodes.
+  function clearMarks(root) {
+    if (!root) return;
+    root.querySelectorAll(".epub-note-pin").forEach((pin) => pin.remove());
+    const marks = Array.from(root.querySelectorAll("mark.epub-mark"));
+    for (const mark of marks) {
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      while (mark.firstChild) {
+        parent.insertBefore(mark.firstChild, mark);
+      }
+      parent.removeChild(mark);
+    }
+    root.normalize();
+  }
+
+  function collectTextNodes(root) {
+    const nodes = [];
+    let fullText = "";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || node.nodeValue.length === 0) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (node.parentElement && node.parentElement.closest(".epub-note-pin")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let current;
+    let offset = 0;
+    while ((current = walker.nextNode())) {
+      const len = current.nodeValue.length;
+      nodes.push({ node: current, start: offset, end: offset + len });
+      fullText += current.nodeValue;
+      offset += len;
+    }
+    return { nodes, fullText };
+  }
+
+  function resolveAnnotationSpan(fullText, ann) {
+    const exact = ann.exact || "";
+    if (!exact) return null;
+    if (
+      typeof ann.start_offset === "number" &&
+      typeof ann.end_offset === "number" &&
+      fullText.slice(ann.start_offset, ann.end_offset) === exact
+    ) {
+      return { start: ann.start_offset, end: ann.end_offset };
+    }
+    // Drift recovery via W3C TextQuoteSelector (prefix + exact + suffix).
+    const prefix = ann.prefix || "";
+    const suffix = ann.suffix || "";
+    if (prefix || suffix) {
+      const composite = prefix + exact + suffix;
+      const idx = fullText.indexOf(composite);
+      if (idx >= 0) {
+        const start = idx + prefix.length;
+        return { start, end: start + exact.length };
+      }
+    }
+    // Nearest occurrence fallback.
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    let from = 0;
+    while (from <= fullText.length) {
+      const found = fullText.indexOf(exact, from);
+      if (found < 0) break;
+      const dist = Math.abs(found - (ann.start_offset || 0));
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = found;
+      }
+      from = found + 1;
+    }
+    if (bestIdx >= 0) {
+      return { start: bestIdx, end: bestIdx + exact.length };
+    }
+    return null;
+  }
+
+  function applyTextAnnotations() {
+    const body = getBody();
+    if (!body) return;
+    clearMarks(body);
+    if (!state.textAnnotations.length) return;
+
+    // Sort descending by start so splitting earlier nodes doesn't invalidate later spans,
+    // and re-walk per annotation to handle overlapping highlights safely.
+    const sorted = [...state.textAnnotations].sort(
+      (a, b) => (a.start_offset || 0) - (b.start_offset || 0),
+    );
+
+    for (const ann of sorted) {
+      const { nodes, fullText } = collectTextNodes(body);
+      const span = resolveAnnotationSpan(fullText, ann);
+      if (!span || span.end <= span.start) continue;
+
+      const slices = [];
+      for (const entry of nodes) {
+        if (entry.end <= span.start || entry.start >= span.end) continue;
+        const localStart = Math.max(0, span.start - entry.start);
+        const localEnd = Math.min(entry.node.nodeValue.length, span.end - entry.start);
+        if (localEnd > localStart) {
+          slices.push({ node: entry.node, localStart, localEnd });
+        }
+      }
+
+      let lastMark = null;
+      for (const slice of slices) {
+        let target = slice.node;
+        if (slice.localEnd < target.nodeValue.length) {
+          target.splitText(slice.localEnd);
+        }
+        if (slice.localStart > 0) {
+          target = target.splitText(slice.localStart);
+        }
+        const mark = document.createElement("mark");
+        mark.className = `epub-mark epub-style-${ann.style} epub-color-${ann.color}${
+          state.activeId === ann.id ? " epub-active" : ""
+        }`;
+        mark.dataset.annId = ann.id;
+        target.parentNode.insertBefore(mark, target);
+        mark.appendChild(target);
+        lastMark = mark;
+      }
+
+      if (lastMark && ann.note && ann.note.trim().length > 0) {
+        const pin = document.createElement("span");
+        pin.className = `epub-note-pin epub-color-${ann.color}`;
+        pin.dataset.annId = ann.id;
+        pin.title = ann.note;
+        pin.textContent = "注";
+        lastMark.after(pin);
+      }
+    }
+  }
+
+  function renderAreaBoxes() {
+    const stage = getStage();
+    const body = getBody();
+    const layer = getAreaLayer();
+    if (!stage || !body || !layer) return;
+
+    layer.innerHTML = "";
+    const stageRect = stage.getBoundingClientRect();
+    const bodyRect = body.getBoundingClientRect();
+    const bodyLeft = bodyRect.left - stageRect.left;
+    const bodyWidth = Math.max(bodyRect.width, 1);
+
+    for (const ann of state.areaAnnotations) {
+      const anchor =
+        body.querySelector(`[data-epub-block="${ann.block_index}"]`) || body;
+      const anchorRect = anchor.getBoundingClientRect();
+      const anchorTop = anchorRect.top - stageRect.top;
+
+      const left = bodyLeft + ann.x_ratio * bodyWidth;
+      const top = anchorTop + ann.y_offset_px;
+      const width = Math.max(24, ann.width_ratio * bodyWidth);
+      const height = Math.max(24, ann.height_px);
+
+      const box = document.createElement("div");
+      box.className = `epub-area-box epub-color-${ann.color}${
+        state.activeId === ann.id ? " epub-active" : ""
+      }`;
+      box.dataset.annId = ann.id;
+      box.style.left = `${Math.round(left)}px`;
+      box.style.top = `${Math.round(top)}px`;
+      box.style.width = `${Math.round(width)}px`;
+      box.style.height = `${Math.round(height)}px`;
+
+      const badge = document.createElement("span");
+      badge.className = `epub-area-badge epub-color-${ann.color}`;
+      badge.textContent =
+        ann.note && ann.note.trim().length > 0 ? `批注: ${ann.note.trim()}` : "区域框";
+      box.appendChild(badge);
+      layer.appendChild(box);
+    }
+  }
+
+  function computeSelectionPayload() {
+    const body = getBody();
+    if (!body) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+
+    const range = sel.getRangeAt(0);
+    if (!body.contains(range.commonAncestorContainer)) return null;
+    const exact = range.toString();
+    if (!exact || exact.trim().length === 0) return null;
+
+    // Measure UTF-16 offset by computing range from body start to selection start/end.
+    const preRange = document.createRange();
+    preRange.selectNodeContents(body);
+    preRange.setEnd(range.startContainer, range.startOffset);
+    // Strip any note-pin characters from offset measurement.
+    const startOffset = measureCleanLength(preRange);
+    const endOffset = startOffset + exact.length;
+
+    const { fullText } = collectTextNodes(body);
+    const prefix = fullText.slice(Math.max(0, startOffset - 24), startOffset);
+    const suffix = fullText.slice(endOffset, Math.min(fullText.length, endOffset + 24));
+
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return null;
+
+    return {
+      kind: "selection",
+      rect: [rect.left, rect.top, rect.width, rect.height],
+      start_offset: startOffset,
+      end_offset: endOffset,
+      exact,
+      prefix,
+      suffix,
+    };
+  }
+
+  function measureCleanLength(range) {
+    const frag = range.cloneContents();
+    frag.querySelectorAll(".epub-note-pin").forEach((n) => n.remove());
+    return frag.textContent ? frag.textContent.length : 0;
+  }
+
+  function findNearestBlock(body, stageTopY, stageRect) {
+    const blocks = Array.from(body.querySelectorAll("[data-epub-block]"));
+    if (!blocks.length) return { index: 0, blockTop: body.getBoundingClientRect().top - stageRect.top };
+    let best = blocks[0];
+    let bestDist = Infinity;
+    for (const blk of blocks) {
+      const r = blk.getBoundingClientRect();
+      const top = r.top - stageRect.top;
+      const bottom = r.bottom - stageRect.top;
+      if (stageTopY >= top && stageTopY <= bottom) {
+        best = blk;
+        break;
+      }
+      const dist = Math.abs(stageTopY - top);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = blk;
+      }
+    }
+    const r = best.getBoundingClientRect();
+    return {
+      index: Number(best.dataset.epubBlock || 0),
+      blockTop: r.top - stageRect.top,
+    };
+  }
+
+  function extractAreaSnippet(body, boxViewportRect) {
+    const candidates = Array.from(
+      body.querySelectorAll("[data-epub-block], figcaption, img"),
+    );
+    const snippets = [];
+    for (const el of candidates) {
+      const r = el.getBoundingClientRect();
+      const overlaps =
+        r.right >= boxViewportRect.left &&
+        r.left <= boxViewportRect.right &&
+        r.bottom >= boxViewportRect.top &&
+        r.top <= boxViewportRect.bottom;
+      if (!overlaps) continue;
+      if (el.tagName === "IMG" && el.alt) {
+        snippets.push(`[插图: ${el.alt}]`);
+      } else {
+        const text = (el.textContent || "").trim().replace(/\s+/g, " ");
+        if (text) snippets.push(text.slice(0, 72));
+      }
+      if (snippets.length >= 2) break;
+    }
+    return snippets.join(" · ").slice(0, 110);
+  }
+
+  function bindGlobalEvents() {
+    document.addEventListener("mouseup", (event) => {
+      const body = getBody();
+      if (!body || state.tool !== "select") return;
+      if (!body.contains(event.target)) return;
+      // Delay one microtask so collapsed click selections settle.
+      setTimeout(() => {
+        const payload = computeSelectionPayload();
+        if (payload) emit(payload);
+      }, 15);
+    });
+
+    document.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+
+      // Internal EPUB chapter link interception.
+      const link = target.closest("a[data-epub-href]");
+      if (link) {
+        event.preventDefault();
+        emit({ kind: "navigate_href", href: link.dataset.epubHref });
+        return;
+      }
+
+      // Clicking an existing highlight mark, note pin, or area box opens its callout popover.
+      const annEl = target.closest("[data-ann-id]");
+      if (annEl && (getStage()?.contains(annEl) || false)) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        event.stopPropagation();
+        const rect = annEl.getBoundingClientRect();
+        emit({
+          kind: "open_annotation",
+          id: annEl.dataset.annId,
+          rect: [rect.left, rect.top, rect.width, rect.height],
+        });
+      }
+    });
+
+    // Drag-to-draw Area Box mode on the chapter stage.
+    document.addEventListener("pointerdown", (event) => {
+      if (state.tool !== "area_box" || event.button !== 0) return;
+      const stage = getStage();
+      const layer = getAreaLayer();
+      if (!stage || !layer || !stage.contains(event.target)) return;
+      if (event.target instanceof Element && event.target.closest(".epub-area-box")) {
+        return;
+      }
+      event.preventDefault();
+      const stageRect = stage.getBoundingClientRect();
+      const startX = event.clientX - stageRect.left;
+      const startY = event.clientY - stageRect.top;
+      const draft = document.createElement("div");
+      draft.className = `epub-area-draft epub-color-${state.color}`;
+      draft.style.left = `${startX}px`;
+      draft.style.top = `${startY}px`;
+      draft.style.width = "0px";
+      draft.style.height = "0px";
+      layer.appendChild(draft);
+      state.drag = { startX, startY, curX: startX, curY: startY, draft, stageRect };
+    });
+
+    document.addEventListener("pointermove", (event) => {
+      if (!state.drag) return;
+      const stage = getStage();
+      if (!stage) return;
+      const stageRect = stage.getBoundingClientRect();
+      state.drag.stageRect = stageRect;
+      const curX = Math.max(0, Math.min(stageRect.width, event.clientX - stageRect.left));
+      const curY = Math.max(0, Math.min(stageRect.height, event.clientY - stageRect.top));
+      state.drag.curX = curX;
+      state.drag.curY = curY;
+
+      const left = Math.min(state.drag.startX, curX);
+      const top = Math.min(state.drag.startY, curY);
+      const width = Math.abs(curX - state.drag.startX);
+      const height = Math.abs(curY - state.drag.startY);
+      Object.assign(state.drag.draft.style, {
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(top)}px`,
+        width: `${Math.round(width)}px`,
+        height: `${Math.round(height)}px`,
+      });
+    });
+
+    document.addEventListener("pointerup", () => {
+      if (!state.drag) return;
+      const { startX, startY, curX, curY, draft } = state.drag;
+      draft.remove();
+      state.drag = null;
+
+      const stage = getStage();
+      const body = getBody();
+      if (!stage || !body) return;
+
+      const left = Math.min(startX, curX);
+      const top = Math.min(startY, curY);
+      const width = Math.abs(curX - startX);
+      const height = Math.abs(curY - startY);
+      if (width < 18 || height < 18) return;
+
+      const stageRect = stage.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const bodyLeft = bodyRect.left - stageRect.left;
+      const bodyWidth = Math.max(bodyRect.width, 1);
+
+      const anchor = findNearestBlock(body, top, stageRect);
+      const xRatio = Math.max(0, Math.min(0.95, (left - bodyLeft) / bodyWidth));
+      const widthRatio = Math.max(0.05, Math.min(1.0 - xRatio, width / bodyWidth));
+      const yOffsetPx = top - anchor.blockTop;
+
+      const viewportRect = {
+        left: stageRect.left + left,
+        top: stageRect.top + top,
+        right: stageRect.left + left + width,
+        bottom: stageRect.top + top + height,
+      };
+      const snippet = extractAreaSnippet(body, viewportRect);
+
+      emit({
+        kind: "create_area_box",
+        block_index: anchor.index,
+        x_ratio: xRatio,
+        y_offset_px: yOffsetPx,
+        width_ratio: widthRatio,
+        height_px: height,
+        snippet,
+        rect: [viewportRect.left, viewportRect.top, width, height],
+      });
+    });
+
+    window.addEventListener("resize", () => renderAreaBoxes());
+  }
+
+  bindGlobalEvents();
+
+  window.__epubReader = {
+    attachEmitter(fn) {
+      state.emit = fn;
+    },
+    setTool(tool, color) {
+      state.tool = tool || "select";
+      state.color = color || "yellow";
+      const stage = getStage();
+      if (stage) stage.dataset.tool = state.tool;
+    },
+    syncAnnotations(textList, areaList, activeId) {
+      state.textAnnotations = Array.isArray(textList) ? textList : [];
+      state.areaAnnotations = Array.isArray(areaList) ? areaList : [];
+      state.activeId = activeId || null;
+      applyTextAnnotations();
+      renderAreaBoxes();
+      const body = getBody();
+      if (body && !state.observer && typeof ResizeObserver !== "undefined") {
+        state.observer = new ResizeObserver(() => renderAreaBoxes());
+        state.observer.observe(body);
+      }
+    },
+    clearSelection() {
+      const sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
+    },
+    scrollToFragment(fragment) {
+      if (!fragment) {
+        const vp = document.getElementById("epub-reader-scroll");
+        if (vp) vp.scrollTop = 0;
+        return;
+      }
+      const el = document.getElementById(fragment);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    scrollToAnnotation(id) {
+      const stage = getStage();
+      if (!stage || !id) return;
+      const el = stage.querySelector(`[data-ann-id="${CSS.escape(id)}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("epub-flash");
+      void el.offsetWidth;
+      el.classList.add("epub-flash");
+    },
+  };
+})();

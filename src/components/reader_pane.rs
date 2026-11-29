@@ -1,0 +1,687 @@
+//! Central EPUB reading viewport: chapter rendering, JS selection/anchor-replay bridge,
+//! Mac Preview 5-color floating selection toolbar (anchored via FB-reader-01 `PopoverContent`),
+//! inline note callout popover, dragged rectangular Area Box layer, and right-click ContextMenu.
+
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::annotation::{Annotation, AnnotationTarget, HighlightColor, TextAnnotationStyle};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::context_menu::{
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator,
+  ContextMenuTrigger,
+};
+use crate::components::ui::overlay::{DismissBehavior, OverlayAlign, OverlaySide};
+use crate::components::ui::popover::{Popover, PopoverContent};
+use crate::components::ui::separator::{Separator, SeparatorOrientation};
+use crate::components::ui::textarea::{Textarea, TextareaSize};
+use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
+
+const READER_BRIDGE_JS: &str = include_str!("../../assets/reader_bridge.js");
+
+#[derive(Debug, Clone, PartialEq)]
+struct PendingSelection {
+  rect: (f64, f64, f64, f64),
+  start_offset: usize,
+  end_offset: usize,
+  exact: String,
+  prefix: String,
+  suffix: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct OpenCallout {
+  ann_id: String,
+  rect: (f64, f64, f64, f64),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum BridgeEvent {
+  Selection {
+    rect: [f64; 4],
+    start_offset: usize,
+    end_offset: usize,
+    exact: String,
+    prefix: String,
+    suffix: String,
+  },
+  OpenAnnotation {
+    id: String,
+    rect: [f64; 4],
+  },
+  CreateAreaBox {
+    block_index: usize,
+    x_ratio: f64,
+    y_offset_px: f64,
+    width_ratio: f64,
+    height_px: f64,
+    snippet: String,
+    rect: [f64; 4],
+  },
+  NavigateHref {
+    href: String,
+  },
+}
+
+#[derive(Serialize)]
+struct JsTextAnnotation<'a> {
+  id: &'a str,
+  color: &'static str,
+  style: &'static str,
+  start_offset: usize,
+  end_offset: usize,
+  exact: &'a str,
+  prefix: &'a str,
+  suffix: &'a str,
+  note: &'a str,
+}
+
+#[derive(Serialize)]
+struct JsAreaAnnotation<'a> {
+  id: &'a str,
+  color: &'static str,
+  block_index: usize,
+  x_ratio: f64,
+  y_offset_px: f64,
+  width_ratio: f64,
+  height_px: f64,
+  note: &'a str,
+}
+
+#[component]
+pub fn ReaderPane() -> Element {
+  let mut state = use_reader_state();
+  let mut pending_selection = use_signal(|| None::<PendingSelection>);
+  let mut open_callout = use_signal(|| None::<OpenCallout>);
+  let mut note_draft = use_signal(String::new);
+
+  // Boot the JS DOM bridge once and listen for selection / area-box / link events.
+  use_effect(move || {
+    let script = format!(
+      r#"{READER_BRIDGE_JS}
+      window.__epubReader.attachEmitter((payload) => dioxus.send(payload));
+      await new Promise(() => {{}});
+      "#
+    );
+    let mut eval = document::eval(&script);
+    spawn(async move {
+      while let Ok(event) = eval.recv::<BridgeEvent>().await {
+        match event {
+          BridgeEvent::Selection {
+            rect,
+            start_offset,
+            end_offset,
+            exact,
+            prefix,
+            suffix,
+          } => {
+            open_callout.set(None);
+            pending_selection.set(Some(PendingSelection {
+              rect: (rect[0], rect[1], rect[2], rect[3]),
+              start_offset,
+              end_offset,
+              exact,
+              prefix,
+              suffix,
+            }));
+          }
+          BridgeEvent::OpenAnnotation { id, rect } => {
+            pending_selection.set(None);
+            let existing_note = state
+              .annotations
+              .read()
+              .iter()
+              .find(|a| a.id == id)
+              .map(|a| a.note.clone())
+              .unwrap_or_default();
+            note_draft.set(existing_note);
+            state.selected_annotation_id.set(Some(id.clone()));
+            open_callout.set(Some(OpenCallout {
+              ann_id: id,
+              rect: (rect[0], rect[1], rect[2], rect[3]),
+            }));
+          }
+          BridgeEvent::CreateAreaBox {
+            block_index,
+            x_ratio,
+            y_offset_px,
+            width_ratio,
+            height_px,
+            snippet,
+            rect,
+          } => {
+            let (book_id, chapter_href, chapter_title) = current_chapter_meta(state);
+            let color = (state.default_color)();
+            let ann = Annotation::new_area_box(
+              book_id,
+              chapter_href,
+              chapter_title,
+              color,
+              block_index,
+              x_ratio,
+              y_offset_px,
+              width_ratio,
+              height_px,
+              snippet,
+              String::new(),
+            );
+            let id = state.add_annotation(ann);
+            note_draft.set(String::new());
+            open_callout.set(Some(OpenCallout {
+              ann_id: id,
+              rect: (rect[0], rect[1], rect[2], rect[3]),
+            }));
+            state.notify("已创建区域标注框");
+          }
+          BridgeEvent::NavigateHref { href } => {
+            pending_selection.set(None);
+            open_callout.set(None);
+            state.go_to_href(&href);
+          }
+        }
+      }
+    });
+  });
+
+  // Sync active tool mode (Select vs AreaBox) & active color to JS bridge.
+  use_effect(move || {
+    let tool = match (state.active_tool)() {
+      ReaderToolMode::Select => "select",
+      ReaderToolMode::AreaBox => "area_box",
+    };
+    let color = (state.default_color)().as_key();
+    let _ = document::eval(&format!(
+      "if (window.__epubReader) window.__epubReader.setTool({tool:?}, {color:?});"
+    ));
+  });
+
+  // Re-apply chapter highlights & area boxes whenever chapter, annotations, or selection changes.
+  use_effect(move || {
+    let chapter_idx = (state.chapter_index)();
+    let chapter_href = state
+      .book
+      .read()
+      .chapters
+      .get(chapter_idx)
+      .map(|c| c.href.clone())
+      .unwrap_or_default();
+    let annotations = state.annotations.read();
+    let active_id = state.selected_annotation_id.read().clone();
+
+    let mut text_items = Vec::new();
+    let mut area_items = Vec::new();
+    for ann in annotations.iter().filter(|a| a.chapter_href == chapter_href) {
+      match &ann.target {
+        AnnotationTarget::TextRange {
+          start_offset,
+          end_offset,
+          exact,
+          prefix,
+          suffix,
+        } => {
+          text_items.push(JsTextAnnotation {
+            id: &ann.id,
+            color: ann.color.as_key(),
+            style: ann.style.as_key(),
+            start_offset: *start_offset,
+            end_offset: *end_offset,
+            exact,
+            prefix,
+            suffix,
+            note: &ann.note,
+          });
+        }
+        AnnotationTarget::AreaBox {
+          block_index,
+          x_ratio,
+          y_offset_px,
+          width_ratio,
+          height_px,
+          ..
+        } => {
+          area_items.push(JsAreaAnnotation {
+            id: &ann.id,
+            color: ann.color.as_key(),
+            block_index: *block_index,
+            x_ratio: *x_ratio,
+            y_offset_px: *y_offset_px,
+            width_ratio: *width_ratio,
+            height_px: *height_px,
+            note: &ann.note,
+          });
+        }
+      }
+    }
+
+    let text_json = serde_json::to_string(&text_items).unwrap_or_else(|_| "[]".to_string());
+    let area_json = serde_json::to_string(&area_items).unwrap_or_else(|_| "[]".to_string());
+    let active_json = serde_json::to_string(&active_id).unwrap_or_else(|_| "null".to_string());
+
+    let _ = document::eval(&format!(
+      "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.syncAnnotations({text_json}, {area_json}, {active_json}); }});"
+    ));
+  });
+
+  // Scroll to requested fragment after chapter change.
+  use_effect(move || {
+    let _chapter = (state.chapter_index)();
+    let fragment = (state.pending_fragment)();
+    let frag_json = serde_json::to_string(&fragment).unwrap_or_else(|_| "null".to_string());
+    let _ = document::eval(&format!(
+      "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToFragment({frag_json}); }});"
+    ));
+  });
+
+  // Scroll & pulse target annotation when jumped to from the right inspector.
+  use_effect(move || {
+    let target = (state.scroll_to_annotation)();
+    if let Some(id) = target {
+      let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
+      let _ = document::eval(&format!(
+        "setTimeout(() => {{ if (window.__epubReader) window.__epubReader.scrollToAnnotation({id_json}); }}, 60);"
+      ));
+      state.scroll_to_annotation.set(None);
+    }
+  });
+
+  let book = state.book.read();
+  let chapter_idx = (state.chapter_index)();
+  let total_chapters = book.chapters.len();
+  let chapter = book.chapters.get(chapter_idx);
+  let chapter_title = chapter
+    .map(|c| c.title.clone())
+    .unwrap_or_else(|| "无章节内容".to_string());
+  let chapter_html = chapter
+    .map(|c| c.sanitized_html.clone())
+    .unwrap_or_default();
+  drop(book);
+
+  let font_css = (state.font_family)().css_value();
+  let font_size = (state.font_size_px)();
+  let line_height = (state.line_height)();
+  let max_width = (state.max_width_px)();
+  let tool_mode = (state.active_tool)();
+  let tool_attr = match tool_mode {
+    ReaderToolMode::Select => "select",
+    ReaderToolMode::AreaBox => "area_box",
+  };
+
+  let body_style = format!(
+    "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px;"
+  );
+
+  // Helper closure to create a text annotation from current selection.
+  let mut apply_selection = move |color: HighlightColor, style: TextAnnotationStyle, open_note: bool| {
+    let Some(sel) = pending_selection.read().clone() else {
+      return;
+    };
+    let (book_id, chapter_href, ch_title) = current_chapter_meta(state);
+    let ann = Annotation::new_text(
+      book_id,
+      chapter_href,
+      ch_title,
+      color,
+      style,
+      sel.start_offset,
+      sel.end_offset,
+      sel.exact,
+      sel.prefix,
+      sel.suffix,
+      String::new(),
+    );
+    let rect = sel.rect;
+    let id = state.add_annotation(ann);
+    state.default_color.set(color);
+    state.default_style.set(style);
+    pending_selection.set(None);
+    let _ = document::eval("if (window.__epubReader) window.__epubReader.clearSelection();");
+    if open_note {
+      note_draft.set(String::new());
+      open_callout.set(Some(OpenCallout { ann_id: id, rect }));
+    }
+  };
+
+  let selection_snapshot = pending_selection.read().clone();
+  let selection_open = selection_snapshot.is_some();
+  let selection_rect = selection_snapshot.as_ref().map(|s| s.rect);
+
+  let callout_snapshot = open_callout.read().clone();
+  let callout_open = callout_snapshot.is_some();
+  let callout_rect = callout_snapshot.as_ref().map(|c| c.rect);
+  let callout_annotation = callout_snapshot.as_ref().and_then(|c| {
+    state
+      .annotations
+      .read()
+      .iter()
+      .find(|a| a.id == c.ann_id)
+      .cloned()
+  });
+
+  rsx! {
+    div { class: "relative flex h-full flex-col bg-background",
+      // Mode hint banner when Area Box mode is active
+      if tool_mode == ReaderToolMode::AreaBox {
+        div { class: "flex items-center justify-between border-b border-border bg-accent/60 px-4 py-1.5 text-xs text-accent-foreground",
+          span { "区域框选模式：在正文、插图或表格上拖拽鼠标画出标注框，松手即可输入批注" }
+          Button {
+            size: ButtonSize::Xs,
+            variant: ButtonVariant::Ghost,
+            onclick: move |_| state.active_tool.set(ReaderToolMode::Select),
+            "退出框选 (Esc)"
+          }
+        }
+      }
+
+      ContextMenu {
+        ContextMenuTrigger { class: "flex-1 min-h-0 overflow-hidden",
+          div {
+            id: "epub-reader-scroll",
+            class: "h-full w-full overflow-y-auto px-6 py-8",
+            div {
+              id: "epub-chapter-stage",
+              class: "epub-chapter-stage mx-auto rounded-xl border border-border/70 px-10 py-10 shadow-xs",
+              style: "max-width: {max_width + 80.0}px;",
+              "data-tool": tool_attr,
+
+              // Chapter header indicator
+              div { class: "mb-6 flex items-center justify-between border-b border-border/60 pb-3 text-xs text-muted-foreground",
+                span { class: "truncate font-medium", "{chapter_title}" }
+                span { class: "shrink-0 tabular-nums", "{chapter_idx + 1} / {total_chapters}" }
+              }
+
+              // Sanitized EPUB XHTML body
+              article {
+                id: "epub-chapter-body",
+                class: "epub-chapter-body mx-auto",
+                style: "{body_style}",
+                dangerous_inner_html: "{chapter_html}",
+              }
+
+              // Positioned rectangular Area Box overlay layer
+              div {
+                id: "epub-area-layer",
+                class: "epub-area-layer",
+              }
+
+              // Chapter pagination footer
+              div { class: "mt-12 flex items-center justify-between border-t border-border/60 pt-5",
+                Button {
+                  size: ButtonSize::Sm,
+                  variant: ButtonVariant::Outline,
+                  disabled: chapter_idx == 0,
+                  onclick: move |_| {
+                    if chapter_idx > 0 {
+                      pending_selection.set(None);
+                      open_callout.set(None);
+                      state.go_to_chapter(chapter_idx - 1, None);
+                    }
+                  },
+                  "← 上一章"
+                }
+                span { class: "text-xs text-muted-foreground tabular-nums",
+                  "第 {chapter_idx + 1} 章，共 {total_chapters} 章"
+                }
+                Button {
+                  size: ButtonSize::Sm,
+                  variant: ButtonVariant::Outline,
+                  disabled: chapter_idx + 1 >= total_chapters,
+                  onclick: move |_| {
+                    if chapter_idx + 1 < total_chapters {
+                      pending_selection.set(None);
+                      open_callout.set(None);
+                      state.go_to_chapter(chapter_idx + 1, None);
+                    }
+                  },
+                  "下一章 →"
+                }
+              }
+            }
+          }
+        }
+
+        // Right-click menu for quick annotation actions
+        ContextMenuContent { class: "w-48",
+          ContextMenuLabel { "快速标注 (Mac Preview)" }
+          ContextMenuItem {
+            disabled: !selection_open,
+            onclick: move |_| apply_selection((state.default_color)(), TextAnnotationStyle::Highlight, false),
+            "高亮背景色"
+          }
+          ContextMenuItem {
+            disabled: !selection_open,
+            onclick: move |_| apply_selection((state.default_color)(), TextAnnotationStyle::Underline, false),
+            "实线下划线"
+          }
+          ContextMenuItem {
+            disabled: !selection_open,
+            onclick: move |_| apply_selection((state.default_color)(), TextAnnotationStyle::WavyUnderline, false),
+            "彩色波浪线"
+          }
+          ContextMenuItem {
+            disabled: !selection_open,
+            onclick: move |_| apply_selection((state.default_color)(), TextAnnotationStyle::InlineBox, false),
+            "行内文字框"
+          }
+          ContextMenuItem {
+            disabled: !selection_open,
+            onclick: move |_| apply_selection((state.default_color)(), (state.default_style)(), true),
+            "添加批注框..."
+          }
+          ContextMenuSeparator {}
+          ContextMenuItem {
+            onclick: move |_| {
+              let next = match (state.active_tool)() {
+                ReaderToolMode::Select => ReaderToolMode::AreaBox,
+                ReaderToolMode::AreaBox => ReaderToolMode::Select,
+              };
+              state.active_tool.set(next);
+            },
+            if tool_mode == ReaderToolMode::AreaBox {
+              "切换回划词选择模式"
+            } else {
+              "进入区域矩形框选模式"
+            }
+          }
+        }
+      }
+
+      // Floating Selection Toolbar anchored to the virtual Range rect via FB-reader-01!
+      Popover {
+        open: Some(selection_open),
+        on_open_change: move |open: bool| {
+          if !open {
+            pending_selection.set(None);
+          }
+        },
+        PopoverContent {
+          anchor_rect: selection_rect,
+          side: OverlaySide::Top,
+          align: OverlayAlign::Center,
+          side_offset: 10,
+          dismiss: DismissBehavior {
+            escape_key: true,
+            outside_pointer: true,
+            focus_outside: false,
+          },
+          class: "w-auto p-2 shadow-lg",
+          div { class: "flex flex-col gap-2",
+            // Row 1: Mac Preview 5 highlight color swatches
+            div { class: "flex items-center gap-1.5",
+              for color in HighlightColor::ALL {
+                button {
+                  key: "{color.as_key()}",
+                  r#type: "button",
+                  title: "{color.label_full()}",
+                  class: format!(
+                    "size-6 rounded-full border-2 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {} {}",
+                    color.swatch_bg_class(),
+                    if (state.default_color)() == color { "ring-2 ring-foreground ring-offset-1 ring-offset-popover" } else { "" }
+                  ),
+                  onclick: move |_| {
+                    apply_selection(color, (state.default_style)(), false);
+                  },
+                }
+              }
+              Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-5" }
+              Button {
+                size: ButtonSize::Xs,
+                variant: ButtonVariant::Secondary,
+                onclick: move |_| {
+                  apply_selection((state.default_color)(), (state.default_style)(), true);
+                },
+                "写批注"
+              }
+            }
+
+            // Row 2: 4 text annotation styles
+            div { class: "flex items-center gap-1",
+              for style in TextAnnotationStyle::ALL {
+                Button {
+                  key: "{style.as_key()}",
+                  size: ButtonSize::Xs,
+                  variant: if (state.default_style)() == style {
+                    ButtonVariant::Primary
+                  } else {
+                    ButtonVariant::Ghost
+                  },
+                  onclick: move |_| {
+                    apply_selection((state.default_color)(), style, false);
+                  },
+                  "{style.label_zh()}"
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Floating Note Callout / Edit Popover anchored to clicked highlight or Area Box via FB-reader-01!
+      Popover {
+        open: Some(callout_open && callout_annotation.is_some()),
+        on_open_change: move |open: bool| {
+          if !open {
+            open_callout.set(None);
+          }
+        },
+        PopoverContent {
+          anchor_rect: callout_rect,
+          side: OverlaySide::Bottom,
+          align: OverlayAlign::Center,
+          side_offset: 8,
+          dismiss: DismissBehavior {
+            escape_key: true,
+            outside_pointer: true,
+            focus_outside: false,
+          },
+          class: "w-80 p-3 shadow-lg",
+          if let Some(ann) = callout_annotation {
+            div { class: "flex flex-col gap-2.5",
+              div { class: "flex items-center justify-between gap-2",
+                span { class: "text-xs font-medium text-muted-foreground",
+                  "{ann.kind_label_zh()} · {ann.color.label_zh()}色"
+                }
+                div { class: "flex items-center gap-1",
+                  for color in HighlightColor::ALL {
+                    button {
+                      key: "edit-{color.as_key()}",
+                      r#type: "button",
+                      title: "{color.label_full()}",
+                      class: format!(
+                        "size-4 rounded-full border transition-transform hover:scale-110 {} {}",
+                        color.swatch_bg_class(),
+                        if ann.color == color { "ring-2 ring-foreground ring-offset-1 ring-offset-popover" } else { "" }
+                      ),
+                      onclick: {
+                        let id = ann.id.clone();
+                        move |_| state.update_annotation_color(&id, color)
+                      },
+                    }
+                  }
+                }
+              }
+
+              // Style switcher for text-range annotations
+              if !ann.is_area_box() {
+                div { class: "flex items-center gap-1",
+                  for style in TextAnnotationStyle::ALL {
+                    Button {
+                      key: "edit-style-{style.as_key()}",
+                      size: ButtonSize::Xs,
+                      variant: if ann.style == style {
+                        ButtonVariant::Primary
+                      } else {
+                        ButtonVariant::Outline
+                      },
+                      onclick: {
+                        let id = ann.id.clone();
+                        move |_| state.update_annotation_style(&id, style)
+                      },
+                      "{style.label_zh()}"
+                    }
+                  }
+                }
+              }
+
+              // Note Callout editor
+              Textarea {
+                size: TextareaSize::Sm,
+                placeholder: "输入你的批注与思考…",
+                value: "{note_draft}",
+                class: "min-h-20 resize-y",
+                on_value_change: move |val| note_draft.set(val),
+              }
+
+              div { class: "flex items-center justify-between pt-1",
+                Button {
+                  size: ButtonSize::Xs,
+                  variant: ButtonVariant::Destructive,
+                  onclick: {
+                    let id = ann.id.clone();
+                    move |_| {
+                      state.delete_annotation(&id);
+                      open_callout.set(None);
+                    }
+                  },
+                  "删除"
+                }
+                div { class: "flex items-center gap-1.5",
+                  Button {
+                    size: ButtonSize::Xs,
+                    variant: ButtonVariant::Ghost,
+                    onclick: move |_| open_callout.set(None),
+                    "取消"
+                  }
+                  Button {
+                    size: ButtonSize::Xs,
+                    variant: ButtonVariant::Primary,
+                    onclick: {
+                      let id = ann.id.clone();
+                      move |_| {
+                        state.update_annotation_note(&id, note_draft.read().clone());
+                        open_callout.set(None);
+                        state.notify("批注已保存");
+                      }
+                    },
+                    "保存批注"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn current_chapter_meta(state: ReaderState) -> (String, String, String) {
+  let book = state.book.read();
+  let idx = (state.chapter_index)();
+  let (href, title) = book
+    .chapters
+    .get(idx)
+    .map(|c| (c.href.clone(), c.title.clone()))
+    .unwrap_or_else(|| (String::new(), "Untitled".to_string()));
+  (book.metadata.id.clone(), href, title)
+}
