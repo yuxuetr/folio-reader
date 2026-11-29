@@ -9,19 +9,22 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 APP_DISPLAY_NAME="Folio"
 APP_BUNDLE_NAME="${APP_DISPLAY_NAME}.app"
+APP_BUNDLE_ID="com.yuxuetr.folio-reader"
 DEST_DIR="/Applications"
 BUILD_PROFILE="release"
 OPEN_AFTER_INSTALL=0
+SET_DEFAULT_EPUB=0
 
 usage() {
   cat <<'EOF'
 Usage: scripts/install-macos.sh [options]
 
 Options:
-  --dest <dir>   Target Applications directory (default: /Applications)
-  --debug        Build debug bundle instead of release bundle
-  --open         Launch Folio automatically after installation
-  -h, --help     Show this help message
+  --dest <dir>     Target Applications directory (default: /Applications)
+  --debug          Build debug bundle instead of release bundle
+  --set-default    Register Folio as the default macOS app for .epub files
+  --open           Launch Folio automatically after installation
+  -h, --help       Show this help message
 EOF
 }
 
@@ -34,6 +37,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --debug)
       BUILD_PROFILE="debug"
+      shift
+      ;;
+    --set-default)
+      SET_DEFAULT_EPUB=1
       shift
       ;;
     --open)
@@ -105,17 +112,20 @@ if [[ -f "${PLIST}" && -x "${PLIST_BUDDY}" ]]; then
   plist_set "CFBundleName" "string" "${APP_DISPLAY_NAME}"
   plist_set "NSHighResolutionCapable" "bool" "true"
 
-  # Register .epub file association so Finder "Open With" recognizes Folio.
+  # Register .epub file & Apple Books package association so Finder "Open With" and default-app work.
   "${PLIST_BUDDY}" -c "Delete :CFBundleDocumentTypes" "${PLIST}" >/dev/null 2>&1 || true
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes array" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0 dict" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string 'EPUB Document'" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeIconFile string FolioReader.icns" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer" "${PLIST}"
-  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Alternate" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Default" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 string epub" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:1 string EPUB" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string org.idpf.epub-container" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:1 string com.apple.ibooks.epub" "${PLIST}"
 fi
 
 # Re-apply ad-hoc signature after Info.plist edits so macOS launches cleanly.
@@ -144,8 +154,31 @@ if [[ -x "${LSREGISTER}" ]]; then
   "${LSREGISTER}" -f "${TARGET_APP}" >/dev/null 2>&1 || true
 fi
 
+if [[ "${SET_DEFAULT_EPUB}" -eq 1 ]]; then
+  echo "==> Setting ${APP_DISPLAY_NAME} (${APP_BUNDLE_ID}) as the default handler for .epub..."
+  if command -v duti >/dev/null 2>&1; then
+    duti -s "${APP_BUNDLE_ID}" org.idpf.epub-container all
+    duti -s "${APP_BUNDLE_ID}" com.apple.ibooks.epub all
+  elif command -v swift >/dev/null 2>&1; then
+    swift -e "import CoreServices
+let bundleId = \"${APP_BUNDLE_ID}\" as CFString
+for uti in [\"org.idpf.epub-container\", \"com.apple.ibooks.epub\"] {
+  let status = LSSetDefaultRoleHandlerForContentType(uti as CFString, .all, bundleId)
+  if status != 0 {
+    fputs(\"Warning: LSSetDefaultRoleHandlerForContentType failed for \\(uti): \\(status)\\n\", stderr)
+  }
+}"
+  else
+    echo "Warning: neither 'duti' nor 'swift' found; set default in Finder: Get Info -> Open with -> Folio -> Change All..." >&2
+  fi
+fi
+
 echo "==> Installed ${APP_DISPLAY_NAME} successfully at: ${TARGET_APP}"
 echo "    Launch via Spotlight (Folio) or: open \"${TARGET_APP}\""
+if [[ "${SET_DEFAULT_EPUB}" -eq 0 ]]; then
+  echo "    To set as default .epub reader: ./scripts/install-macos.sh --set-default"
+  echo "    (or in Finder: Get Info on any .epub -> Open with -> Folio -> Change All...)"
+fi
 
 if [[ "${OPEN_AFTER_INSTALL}" -eq 1 ]]; then
   open "${TARGET_APP}"

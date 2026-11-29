@@ -111,10 +111,11 @@ cargo test
 Build a release `Folio.app` bundle (with native macOS icon & `.epub` document association) and install it directly into `/Applications`:
 
 ```bash
-./scripts/install-macos.sh --open
+# Build & install Folio.app into /Applications (and optionally set as default .epub reader)
+./scripts/install-macos.sh --set-default --open
 ```
 
-Supports `--dest <dir>` (e.g. `~/Applications`) and `--debug` for quick local iteration.
+Supports `--dest <dir>` (e.g. `~/Applications`), `--set-default` (sets Folio as the default macOS handler for `.epub` files), and `--debug` for quick local iteration.
 
 ### Rebuilding Tailwind CSS (Optional)
 

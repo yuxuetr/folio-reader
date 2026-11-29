@@ -112,10 +112,11 @@ cargo test
 一键构建 Release 版 `Folio.app`（内置原生 macOS 图标与 `.epub` 文档关联）并安装到 `/Applications`：
 
 ```bash
-./scripts/install-macos.sh --open
+# 构建并安装到 /Applications（加 --set-default 可一键设为 .epub 默认打开软件）
+./scripts/install-macos.sh --set-default --open
 ```
 
-也支持 `--dest ~/Applications`（自定义安装目录）与 `--debug`（快速构建调试版）。
+也支持 `--dest ~/Applications`（自定义安装目录）、`--set-default`（注册为系统默认 `.epub` 阅读器）与 `--debug`（快速构建调试版）。
 
 ### 重新编译 Tailwind CSS（可选）
 
