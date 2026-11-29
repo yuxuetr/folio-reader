@@ -29,6 +29,9 @@ pub struct ReaderState {
   pub is_loading_book: Signal<bool>,
   pub loading_seq: Signal<u64>,
   pub chapter_index: Signal<usize>,
+  pub scroll_ratio: Signal<f64>,
+  /// One-shot scroll ratio to restore right after loading a book's saved chapter.
+  pub restore_scroll_ratio: Signal<Option<f64>>,
   pub pending_fragment: Signal<Option<String>>,
   pub scroll_to_annotation: Signal<Option<String>>,
   /// Pending `(query, occurrence_in_chapter)` to scroll & highlight in the reader viewport.
@@ -69,12 +72,16 @@ impl ReaderState {
     let initial_chapter = loaded
       .last_chapter_index
       .min(initial_book.chapters.len().saturating_sub(1));
+    let initial_scroll = loaded.last_scroll_ratio.clamp(0.0, 1.0);
+    let initial_restore = (initial_scroll > 0.005).then_some(initial_scroll);
 
     let state = Self {
       book: use_signal(|| initial_book),
       is_loading_book: use_signal(|| false),
       loading_seq: use_signal(|| 0),
       chapter_index: use_signal(|| initial_chapter),
+      scroll_ratio: use_signal(|| initial_scroll),
+      restore_scroll_ratio: use_signal(|| initial_restore),
       pending_fragment: use_signal(|| None),
       scroll_to_annotation: use_signal(|| None),
       scroll_to_match: use_signal(|| None),
@@ -181,9 +188,12 @@ impl ReaderState {
     let chapter = loaded
       .last_chapter_index
       .min(new_book.chapters.len().saturating_sub(1));
+    let saved_scroll = loaded.last_scroll_ratio.clamp(0.0, 1.0);
 
     self.book.set(new_book);
     self.chapter_index.set(chapter);
+    self.scroll_ratio.set(saved_scroll);
+    self.restore_scroll_ratio.set((saved_scroll > 0.005).then_some(saved_scroll));
     self.pending_fragment.set(None);
     self.scroll_to_annotation.set(None);
     self.scroll_to_match.set(None);
@@ -196,7 +206,21 @@ impl ReaderState {
     let max_idx = self.book.read().chapters.len().saturating_sub(1);
     let clamped = index.min(max_idx);
     self.chapter_index.set(clamped);
+    self.scroll_ratio.set(0.0);
+    self.restore_scroll_ratio.set(None);
     self.pending_fragment.set(fragment);
+    self.persist();
+  }
+
+  pub fn record_scroll_ratio(mut self, ratio: f64) {
+    if !ratio.is_finite() {
+      return;
+    }
+    let clamped = ratio.clamp(0.0, 1.0);
+    if ((self.scroll_ratio)() - clamped).abs() < 0.005 {
+      return;
+    }
+    self.scroll_ratio.set(clamped);
     self.persist();
   }
 
@@ -297,6 +321,7 @@ impl ReaderState {
       book_id: book.metadata.id.clone(),
       book_title: book.metadata.title.clone(),
       last_chapter_index: (self.chapter_index)(),
+      last_scroll_ratio: (self.scroll_ratio)(),
       annotations: self.annotations.read().clone(),
     };
     let _ = self.store.read().save(&payload);

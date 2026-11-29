@@ -16,6 +16,8 @@
     activeId: null,
     pendingScrollAnnId: null,
     pendingScrollMatch: null,
+    pendingRestoreScroll: null,
+    scrollReportTimer: null,
     flashTimer: null,
     emit: null,
     observer: null,
@@ -501,6 +503,24 @@
     });
 
     window.addEventListener("resize", () => renderAreaBoxes());
+
+    // Throttled in-chapter scroll progress reporter so reopening a book resumes the exact spot.
+    document.addEventListener(
+      "scroll",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target.id !== "epub-reader-scroll") return;
+        if (state.scrollReportTimer) clearTimeout(state.scrollReportTimer);
+        state.scrollReportTimer = setTimeout(() => {
+          const vp = document.getElementById("epub-reader-scroll");
+          if (!vp) return;
+          const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+          const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, vp.scrollTop / maxScroll)) : 0;
+          emit({ kind: "scroll_progress", ratio });
+        }, 700);
+      },
+      true,
+    );
   }
 
   bindGlobalEvents();
@@ -537,6 +557,10 @@
         const pending = state.pendingScrollMatch;
         state.pendingScrollMatch = null;
         this.scrollToMatch(pending.query, pending.occurrence);
+      } else if (state.pendingRestoreScroll !== null) {
+        const ratio = state.pendingRestoreScroll;
+        state.pendingRestoreScroll = null;
+        this.restoreScrollRatio(ratio);
       }
     },
     setActiveAnnotation(id) {
@@ -546,10 +570,35 @@
       const sel = window.getSelection();
       if (sel) sel.removeAllRanges();
     },
+    restoreScrollRatio(ratio) {
+      const vp = document.getElementById("epub-reader-scroll");
+      const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+      if (!vp) {
+        state.pendingRestoreScroll = clamped;
+        return;
+      }
+      const apply = () => {
+        const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        if (maxScroll > 0) {
+          vp.scrollTop = Math.round(clamped * maxScroll);
+        }
+      };
+      requestAnimationFrame(() => {
+        apply();
+        // Re-apply once more after layout settles (e.g. images/fonts painted).
+        setTimeout(apply, 120);
+      });
+    },
     scrollToFragment(fragment) {
       if (!fragment) {
-        // Avoid clobbering an explicit jump to an annotation or search hit.
-        if (state.pendingScrollAnnId || state.pendingScrollMatch) return;
+        // Avoid clobbering an explicit jump to an annotation, search hit, or saved scroll restore.
+        if (
+          state.pendingScrollAnnId ||
+          state.pendingScrollMatch ||
+          state.pendingRestoreScroll !== null
+        ) {
+          return;
+        }
         const vp = document.getElementById("epub-reader-scroll");
         if (vp) vp.scrollTop = 0;
         return;

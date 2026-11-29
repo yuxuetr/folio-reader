@@ -1,6 +1,6 @@
 //! Local atomic JSON persistence per book and Markdown notes export.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::Annotation;
+use super::{Annotation, AnnotationTarget};
 
 /// Versioned on-disk container for a single book's annotations and last reading position.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,9 @@ pub struct BookAnnotationFile {
   pub book_id: String,
   pub book_title: String,
   pub last_chapter_index: usize,
+  /// Normalized scroll progress within `last_chapter_index` in `[0.0, 1.0]`.
+  #[serde(default)]
+  pub last_scroll_ratio: f64,
   pub annotations: Vec<Annotation>,
 }
 
@@ -30,6 +33,7 @@ impl BookAnnotationFile {
       book_id: book_id.to_string(),
       book_title: book_title.to_string(),
       last_chapter_index: 0,
+      last_scroll_ratio: 0.0,
       annotations: Vec::new(),
     }
   }
@@ -135,8 +139,38 @@ impl AnnotationStore {
   }
 }
 
-/// Renders all annotations of a book into a structured Markdown notebook grouped by chapter.
-pub fn export_markdown(book_title: &str, authors: &[String], annotations: &[Annotation]) -> String {
+/// Builds a filesystem-safe default Markdown filename from a book title.
+pub fn sanitized_export_filename(book_title: &str) -> String {
+  let cleaned: String = book_title
+    .chars()
+    .map(|c| {
+      if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+        ' '
+      } else {
+        c
+      }
+    })
+    .collect::<String>()
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+  let trimmed = cleaned.trim_matches('.');
+  let stem: String = if trimmed.is_empty() {
+    "folio-book".to_string()
+  } else {
+    trimmed.chars().take(64).collect()
+  };
+  format!("{stem}-notes.md")
+}
+
+/// Renders all annotations of a book into a structured Markdown notebook ordered by
+/// book spine chapter sequence and in-chapter reading position.
+pub fn export_markdown(
+  book_title: &str,
+  authors: &[String],
+  chapter_order: &[String],
+  annotations: &[Annotation],
+) -> String {
   let mut out = String::new();
   let _ = writeln!(&mut out, "# {book_title}\n");
   if !authors.is_empty() {
@@ -149,16 +183,39 @@ pub fn export_markdown(book_title: &str, authors: &[String], annotations: &[Anno
     return out;
   }
 
-  // Group by chapter title in deterministic order.
-  let mut grouped: BTreeMap<&str, Vec<&Annotation>> = BTreeMap::new();
+  // Map chapter_href -> spine index so chapters export in book reading order.
+  let spine_rank: HashMap<&str, usize> = chapter_order
+    .iter()
+    .enumerate()
+    .map(|(idx, href)| (href.as_str(), idx))
+    .collect();
+
+  // Group by chapter_href while retaining chapter title & deterministic fallback rank.
+  let mut groups: Vec<(usize, &str, &str, Vec<&Annotation>)> = Vec::new();
+  let mut href_to_group: HashMap<&str, usize> = HashMap::new();
   for ann in annotations {
-    grouped
-      .entry(ann.chapter_title.as_str())
-      .or_default()
-      .push(ann);
+    if let Some(&group_idx) = href_to_group.get(ann.chapter_href.as_str()) {
+      groups[group_idx].3.push(ann);
+    } else {
+      let rank = spine_rank
+        .get(ann.chapter_href.as_str())
+        .copied()
+        .unwrap_or(usize::MAX);
+      let group_idx = groups.len();
+      href_to_group.insert(ann.chapter_href.as_str(), group_idx);
+      groups.push((
+        rank,
+        ann.chapter_href.as_str(),
+        ann.chapter_title.as_str(),
+        vec![ann],
+      ));
+    }
   }
 
-  for (chapter_title, items) in grouped {
+  groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+
+  for (_, _, chapter_title, mut items) in groups {
+    items.sort_by_key(|a| annotation_reading_order_key(a));
     let _ = writeln!(&mut out, "## {chapter_title}\n");
     for ann in items {
       let _ = writeln!(
@@ -182,6 +239,21 @@ pub fn export_markdown(book_title: &str, authors: &[String], annotations: &[Anno
   }
 
   out
+}
+
+fn annotation_reading_order_key(ann: &Annotation) -> (u8, usize, i64, i64) {
+  match &ann.target {
+    AnnotationTarget::TextRange {
+      start_offset,
+      end_offset,
+      ..
+    } => (0, *start_offset, *end_offset as i64, ann.created_at),
+    AnnotationTarget::AreaBox {
+      block_index,
+      y_offset_px,
+      ..
+    } => (1, *block_index, *y_offset_px as i64, ann.created_at),
+  }
 }
 
 /// Writes exported Markdown to a user-selected file path.
@@ -243,7 +315,13 @@ mod tests {
       .expect("load should succeed");
     assert_eq!(loaded, file);
 
-    let md = export_markdown("Test Book", &["Alice".to_string()], &loaded.annotations);
+    let chapter_order = vec!["OEBPS/ch1.xhtml".to_string(), "OEBPS/ch2.xhtml".to_string()];
+    let md = export_markdown(
+      "Test Book",
+      &["Alice".to_string()],
+      &chapter_order,
+      &loaded.annotations,
+    );
     assert!(md.contains("# Test Book"));
     assert!(md.contains("## 第一章"));
     assert!(md.contains("波浪线"));
@@ -251,6 +329,65 @@ mod tests {
     assert!(md.contains("重点复习此架构图"));
 
     let _ = fs::remove_dir_all(&temp_dir);
+  }
+
+  #[test]
+  fn export_markdown_follows_spine_order_and_in_chapter_offsets() {
+    let ch10 = Annotation::new_text(
+      "b1".into(),
+      "ch10.xhtml".into(),
+      "Chapter 10".into(),
+      HighlightColor::Blue,
+      TextAnnotationStyle::Highlight,
+      5,
+      10,
+      "Later chapter".into(),
+      String::new(),
+      String::new(),
+      String::new(),
+    );
+    let ch2_late = Annotation::new_text(
+      "b1".into(),
+      "ch2.xhtml".into(),
+      "Chapter 2".into(),
+      HighlightColor::Yellow,
+      TextAnnotationStyle::Highlight,
+      200,
+      220,
+      "Second paragraph".into(),
+      String::new(),
+      String::new(),
+      String::new(),
+    );
+    let ch2_early = Annotation::new_text(
+      "b1".into(),
+      "ch2.xhtml".into(),
+      "Chapter 2".into(),
+      HighlightColor::Green,
+      TextAnnotationStyle::Highlight,
+      10,
+      30,
+      "First paragraph".into(),
+      String::new(),
+      String::new(),
+      String::new(),
+    );
+
+    let spine = vec!["ch2.xhtml".to_string(), "ch10.xhtml".to_string()];
+    let md = export_markdown("Rust: In Action / 2nd?", &[], &spine, &[ch10, ch2_late, ch2_early]);
+
+    let pos_ch2 = md.find("## Chapter 2").expect("ch2 heading");
+    let pos_ch10 = md.find("## Chapter 10").expect("ch10 heading");
+    assert!(pos_ch2 < pos_ch10, "Chapter 2 must precede Chapter 10 in spine order");
+
+    let pos_first = md.find("First paragraph").expect("first quote");
+    let pos_second = md.find("Second paragraph").expect("second quote");
+    assert!(pos_first < pos_second, "Earlier offset must precede later offset");
+
+    assert_eq!(
+      sanitized_export_filename("Rust: In Action / 2nd?"),
+      "Rust In Action 2nd-notes.md"
+    );
   }
 
   #[test]

@@ -65,6 +65,9 @@ enum BridgeEvent {
   NavigateHref {
     href: String,
   },
+  ScrollProgress {
+    ratio: f64,
+  },
 }
 
 #[derive(Serialize)]
@@ -181,6 +184,9 @@ pub fn ReaderPane() -> Element {
             pending_selection.set(None);
             open_callout.set(None);
             state.go_to_href(&href);
+          }
+          BridgeEvent::ScrollProgress { ratio } => {
+            state.record_scroll_ratio(ratio);
           }
         }
       }
@@ -305,6 +311,17 @@ pub fn ReaderPane() -> Element {
         "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToMatch({query_json}, {occ}); }});"
       ));
       state.scroll_to_match.set(None);
+    }
+  });
+
+  // Restore saved in-chapter scroll ratio when reopening a book.
+  use_effect(move || {
+    let ratio = (state.restore_scroll_ratio)();
+    if let Some(r) = ratio {
+      let _ = document::eval(&format!(
+        "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.restoreScrollRatio({r}); }});"
+      ));
+      state.restore_scroll_ratio.set(None);
     }
   });
 

@@ -3,7 +3,7 @@
 
 use dioxus::prelude::*;
 
-use crate::annotation::store::{export_markdown, write_markdown_file};
+use crate::annotation::store::{export_markdown, sanitized_export_filename, write_markdown_file};
 use crate::annotation::{Annotation, HighlightColor, TextAnnotationStyle};
 use crate::components::ui::badge::{Badge, BadgeSize, BadgeStyle, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -123,12 +123,14 @@ pub fn AnnotationPanel() -> Element {
           disabled: total_count == 0,
           onclick: move |_| {
             let book = state.book.read();
+            let chapter_order: Vec<String> = book.chapters.iter().map(|c| c.href.clone()).collect();
             let md = export_markdown(
               &book.metadata.title,
               &book.metadata.authors,
+              &chapter_order,
               &state.annotations.read(),
             );
-            let default_name = format!("{}-notes.md", book.metadata.id);
+            let default_name = sanitized_export_filename(&book.metadata.title);
             drop(book);
             if let Some(path) = rfd::FileDialog::new()
               .set_file_name(&default_name)
