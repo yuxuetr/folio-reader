@@ -15,14 +15,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e.svg" alt="License: MIT" /></a>
 </p>
 
-**Folio** 是一款以 macOS 为优先目标、使用 **Rust + Dioxus 0.7 Desktop** 开发的深度阅读与批注 EPUB 电子书阅读器。它内置原生 EPUB 2/3 解析引擎、**macOS 预览（Preview）经典五色标注体系**、零依赖代码块语法高亮、精排/原书样式双渲染模式，并通过 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui)（`dxui` 源码拷贝模式）构建三栏桌面工作台，同时作为组件库实战双向优化的试验场。
+**Folio** 是一款使用 **Rust + Dioxus 0.7 Desktop** 开发的跨平台 **EPUB & PDF 深度阅读与批注工作台**。它内置原生 EPUB 2/3 解析引擎、离线虚拟化 PDF.js 阅读引擎（HTTP Range 分片流式读取 + 压缩 CJK 字体映射）、**macOS 预览（Preview）经典五色标注体系**、零依赖代码块语法高亮、精排/原书样式双渲染模式，并通过 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui)（`dxui` 源码拷贝模式）构建三栏桌面工作台。
 
 ---
 
 ## 核心特性
 
-### 原生 EPUB 2 / 3 解析引擎
-- **全格式兼容**：完整解析标准 `.epub` ZIP 归档（`container.xml` → OPF → EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx`），同时原生兼容 **Apple Books 解包目录格式** 的 `.epub` 电子书。
+### 原生 EPUB 2 / 3 与离线 PDF 双引擎
+- **EPUB 全格式兼容**：完整解析标准 `.epub` ZIP 归档（`container.xml` → OPF → EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx`），同时原生兼容 **Apple Books 解包目录格式**，按需缓存资源控制内存占用。
+- **离线虚拟化 PDF 阅读与标注**：内嵌离线 PDF.js（`4.10.38`）与单文件压缩 `cmaps.zip`（168 个中日韩/多语言字符映射），通过 `/pdf-res/` 协议以 HTTP `206 Partial Content` Range 分片流式读取大文件；支持视口虚拟化懒渲染与离屏 Canvas 回收、目录大纲与页码跳转、适应宽度/适应页面/自定义缩放、暗黑反色滤镜开关、基于归一化坐标的五色划词/波浪线/文字框/区域框选标注、`⌘K` 全文与标注联合检索及按页顺序导出 Markdown。
 - **零解包内存直出资源**：通过 Dioxus Desktop 自定义资源处理器 `/epub-res/`，无需解压临时目录即可直出 EPUB 内嵌图片、SVG 与字体。
 - **安全 XHTML 消毒**：剥离 `<script>`、内联事件处理器与 `javascript:` 链接，拦截章节内部跳转链接（`data-epub-href`）实现书内无缝跳转。
 - **开箱即用双语示例书**：首次启动自动载入内置中英双语 EPUB 3 示例书（含嵌套目录、SVG 架构图、对照表格与 Rust 代码块），立即体验所有标注与高亮能力。

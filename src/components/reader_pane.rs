@@ -18,7 +18,7 @@ use crate::components::ui::popover::{Popover, PopoverContent};
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::textarea::{Textarea, TextareaSize};
 use crate::epub::css_scope::scope_css;
-use crate::epub::{EPUB_ASSET_PREFIX, TocItem};
+use crate::epub::{EPUB_ASSET_PREFIX, SearchHit, TocItem};
 use crate::prefs::{CodeFont, PdfZoomMode, RenderMode};
 use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
 
@@ -117,6 +117,19 @@ enum BridgeEvent {
     snippet: String,
     rect: [f64; 4],
   },
+  PdfSearchResults {
+    #[serde(default)]
+    hits: Vec<JsPdfSearchHit>,
+  },
+}
+
+#[derive(Debug, Deserialize)]
+struct JsPdfSearchHit {
+  page: usize,
+  occurrence: usize,
+  snippet_before: String,
+  snippet_match: String,
+  snippet_after: String,
 }
 
 #[derive(Serialize)]
@@ -363,6 +376,24 @@ pub fn ReaderPane() -> Element {
               rect: (rect[0], rect[1], rect[2], rect[3]),
             }));
             state.notify("已创建 PDF 区域标注框");
+          }
+          BridgeEvent::PdfSearchResults { hits } => {
+            let converted: Vec<SearchHit> = hits
+              .into_iter()
+              .map(|h| {
+                let page = h.page.max(1);
+                SearchHit {
+                  chapter_index: page.saturating_sub(1),
+                  chapter_title: format!("第 {page} 页"),
+                  snippet_before: h.snippet_before,
+                  snippet_match: h.snippet_match,
+                  snippet_after: h.snippet_after,
+                  occurrence_in_chapter: h.occurrence,
+                }
+              })
+              .collect();
+            state.pdf_search_hits.set(converted);
+            state.pdf_searching.set(false);
           }
         }
       }

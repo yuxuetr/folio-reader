@@ -51,4 +51,4 @@
 ## Phase 9: Batch 2 — PDF Annotations, Unified Search, Export & Packaging
 
 - [x] **Task 25** *(DONE)*: Extend `AnnotationTarget` with `PdfText` & `PdfArea` normalized-rect anchors, wire Mac Preview 5-color highlights/underlines/wavy/inline-box/area-box/callout replay in PDF pages, and support page-ordered Markdown export (`src/annotation/`, `assets/pdf_viewer.js`, `src/components/reader_pane.rs`, `src/components/annotation_panel.rs`)
-- [ ] **Task 26** *(TODO)*: Add unified `Cmd+K` PDF full-text & annotation search with jump-to-page match flash, `.pdf` file picker / drag-drop / CLI / macOS `Info.plist` Open-With support, update READMEs, and verify tests, Clippy & release bundle size
+- [x] **Task 26** *(DONE)*: Add unified `Cmd+K` PDF full-text & annotation search with jump-to-page match flash, `.pdf` file picker / drag-drop / CLI / macOS `Info.plist` Open-With support, update READMEs, and verify tests, Clippy & release bundle size

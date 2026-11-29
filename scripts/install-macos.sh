@@ -126,6 +126,18 @@ if [[ -f "${PLIST}" && -x "${PLIST_BUDDY}" ]]; then
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string org.idpf.epub-container" "${PLIST}"
   "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:1 string com.apple.ibooks.epub" "${PLIST}"
+
+  # Register .pdf as an optional viewer ("Open With" -> Folio) without overriding system Preview default.
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1 dict" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeName string 'PDF Document'" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeIconFile string FolioReader.icns" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeRole string Viewer" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:LSHandlerRank string Alternate" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeExtensions array" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeExtensions:0 string pdf" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:CFBundleTypeExtensions:1 string PDF" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:LSItemContentTypes array" "${PLIST}"
+  "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:1:LSItemContentTypes:0 string com.adobe.pdf" "${PLIST}"
 fi
 
 # Re-apply ad-hoc signature after Info.plist edits so macOS launches cleanly.

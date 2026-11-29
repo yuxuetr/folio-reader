@@ -73,7 +73,7 @@ fn main() {
   }
 
   let window_builder = WindowBuilder::new()
-    .with_title("Folio — EPUB Reader")
+    .with_title("Folio — EPUB & PDF Reader")
     .with_inner_size(LogicalSize::new(1360.0, 860.0))
     .with_min_inner_size(LogicalSize::new(920.0, 620.0));
 

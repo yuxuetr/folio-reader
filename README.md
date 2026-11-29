@@ -15,14 +15,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e.svg" alt="License: MIT" /></a>
 </p>
 
-**Folio** is a macOS-first Rust desktop EPUB reader designed for **active reading and deep annotation**. It combines a native Rust EPUB 2/3 engine with the classic **macOS Preview 5-color annotation system**, zero-dependency code block syntax highlighting, dual rendering modes, and a three-pane workstation built with [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`dxui` source-copy mode).
+**Folio** is a cross-platform Rust desktop **EPUB & PDF reader** designed for **active reading and deep annotation**. It combines a native Rust EPUB 2/3 engine and an offline virtualized PDF.js viewer (with HTTP Range streaming and compressed CJK CMaps) with the classic **macOS Preview 5-color annotation system**, zero-dependency code block syntax highlighting, dual rendering modes, and a three-pane workstation built with [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`dxui` source-copy mode).
 
 ---
 
 ## Key Features
 
-### Native EPUB 2 / 3 Engine
-- **ZIP & Apple Books Package Support**: Parses standard `.epub` archives (`container.xml` → OPF → EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx`) as well as unpacked Apple Books `.epub` directory bundles.
+### Native EPUB 2 / 3 & Offline PDF Engine
+- **EPUB & Apple Books Package Support**: Parses standard `.epub` archives (`container.xml` → OPF → EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx`) as well as unpacked Apple Books `.epub` directory bundles with lazy on-demand resource caching.
+- **Offline Virtualized PDF Support**: Built-in offline PDF.js (`4.10.38`) + compressed `cmaps.zip` (168 CJK/international CMaps) served over `/pdf-res/` with HTTP `206 Partial Content` Range streaming, off-screen Canvas eviction, outline tree + page jump, Fit-Width / Fit-Page / Custom zoom, dark-mode inversion toggle, normalized-rect 5-color highlights & area boxes, unified `⌘K` search, and page-ordered Markdown export.
 - **Zero-Extraction Asset Serving**: Serves embedded images, SVGs, and fonts directly from memory via Dioxus Desktop's `/epub-res/` custom asset handler.
 - **Safe XHTML Sanitization**: Strips active scripts, inline event handlers, and `javascript:` links; intercepts internal chapter links (`data-epub-href`) for seamless in-app navigation.
 - **Built-in Bilingual Demo Book**: Launches straight into an interactive bilingual EPUB 3 sample book (with nested TOC, SVG diagram, table, and Rust code block) so you can test every feature immediately.

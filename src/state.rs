@@ -146,6 +146,9 @@ pub struct ReaderState {
   pub scroll_to_annotation: Signal<Option<String>>,
   /// Pending `(query, occurrence_in_chapter)` to scroll & highlight in the reader viewport.
   pub scroll_to_match: Signal<Option<(String, usize)>>,
+  /// Latest asynchronous full-text search hits returned by the PDF.js worker.
+  pub pdf_search_hits: Signal<Vec<SearchHit>>,
+  pub pdf_searching: Signal<bool>,
   pub annotations: Signal<Vec<Annotation>>,
   pub active_tool: Signal<ReaderToolMode>,
   pub default_color: Signal<HighlightColor>,
@@ -203,6 +206,8 @@ impl ReaderState {
       pending_fragment: use_signal(|| None),
       scroll_to_annotation: use_signal(|| None),
       scroll_to_match: use_signal(|| None),
+      pdf_search_hits: use_signal(Vec::new),
+      pdf_searching: use_signal(|| false),
       annotations: use_signal(|| loaded.annotations),
       active_tool: use_signal(|| ReaderToolMode::Select),
       default_color: use_signal(|| HighlightColor::Yellow),
@@ -388,6 +393,8 @@ impl ReaderState {
     self.pending_fragment.set(None);
     self.scroll_to_annotation.set(None);
     self.scroll_to_match.set(None);
+    self.pdf_search_hits.set(Vec::new());
+    self.pdf_searching.set(false);
     self.selected_annotation_id.set(None);
     self.last_deleted_annotation.set(None);
     self.annotations.set(loaded.annotations);

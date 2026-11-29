@@ -3,16 +3,16 @@ name = "folio-reader"
 default_platform = "desktop"
 
 [web.app]
-title = "Folio — EPUB Reader"
+title = "Folio — EPUB & PDF Reader"
 
 [desktop]
-title = "Folio — EPUB Reader"
+title = "Folio — EPUB & PDF Reader"
 
 [bundle]
 identifier = "com.yuxuetr.folio-reader"
 publisher = "yuxuetr"
 category = "Reference"
-short_description = "A cross-platform Rust EPUB reader with Mac Preview 5-color annotations"
+short_description = "A cross-platform Rust EPUB & PDF reader with Mac Preview 5-color annotations"
 icon = ["assets/icon.icns", "assets/icon.ico", "assets/icon.png"]
 
 [bundle.windows.webview_install_mode.DownloadBootstrapper]

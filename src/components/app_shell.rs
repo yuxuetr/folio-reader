@@ -58,6 +58,7 @@ pub fn AppShell() -> Element {
   let right_w = if show_inspector { (state.right_panel_size)() } else { 0.0 };
   let center_w = (100.0 - left_w - right_w).max(35.0);
 
+  let is_pdf = state.book.read().is_pdf();
   let book_title = state.book.read().metadata().title.clone();
   let recent_books = state.prefs.read().recent_books.clone();
   let search_query_trimmed = search_text.read().trim().to_string();
@@ -65,8 +66,33 @@ pub fn AppShell() -> Element {
   let modal_open = (state.command_open)();
   let active_scope = (search_scope)();
 
+  // Trigger async PDF.js full-text search when the Cmd+K modal is open on a PDF document.
+  use_effect(move || {
+    let open = (state.command_open)();
+    let pdf_active = state.book.read().is_pdf();
+    let query = search_text.read().trim().to_string();
+    if !open || !pdf_active {
+      return;
+    }
+    if query.is_empty() {
+      state.pdf_search_hits.set(Vec::new());
+      state.pdf_searching.set(false);
+      return;
+    }
+    state.pdf_searching.set(true);
+    let q_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
+    let _ = document::eval(&format!(
+      "if (window.__pdfReader) window.__pdfReader.searchText({q_json}, 30);"
+    ));
+  });
+
+  let pdf_searching = is_pdf && (state.pdf_searching)();
   let content_hits = if modal_open && !search_query_trimmed.is_empty() {
-    state.book.read().search_epub(&search_query_trimmed, 30)
+    if is_pdf {
+      state.pdf_search_hits.read().clone()
+    } else {
+      state.book.read().search_epub(&search_query_trimmed, 30)
+    }
   } else {
     Vec::new()
   };
@@ -398,6 +424,10 @@ pub fn AppShell() -> Element {
                 if search_query_trimmed.is_empty() {
                   p { class: "py-6 text-center text-xs text-muted-foreground",
                     "支持中英文联合检索正文与全部标注/批注，点击结果精准定位并闪烁高亮。"
+                  }
+                } else if pdf_searching && visible_ann_count == 0 && visible_content_count == 0 {
+                  p { class: "py-6 text-center text-xs text-muted-foreground",
+                    "正在检索 PDF 全文…"
                   }
                 } else if visible_ann_count == 0 && visible_content_count == 0 {
                   p { class: "py-6 text-center text-xs text-muted-foreground",
