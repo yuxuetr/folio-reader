@@ -65,6 +65,9 @@ enum BridgeEvent {
   NavigateHref {
     href: String,
   },
+  OpenExternalUrl {
+    url: String,
+  },
   ScrollProgress {
     ratio: f64,
   },
@@ -184,6 +187,11 @@ pub fn ReaderPane() -> Element {
             pending_selection.set(None);
             open_callout.set(None);
             state.go_to_href(&href);
+          }
+          BridgeEvent::OpenExternalUrl { url } => {
+            if let Err(err) = open_external_url(&url) {
+              state.notify(format!("无法打开外部链接：{err}"));
+            }
           }
           BridgeEvent::ScrollProgress { ratio } => {
             state.record_scroll_ratio(ratio);
@@ -751,6 +759,36 @@ pub fn ReaderPane() -> Element {
         }
       }
     }
+  }
+}
+
+fn open_external_url(url: &str) -> std::io::Result<()> {
+  let trimmed = url.trim();
+  if !(trimmed.starts_with("http://")
+    || trimmed.starts_with("https://")
+    || trimmed.starts_with("mailto:"))
+  {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "unsupported external URL scheme",
+    ));
+  }
+  #[cfg(target_os = "macos")]
+  {
+    std::process::Command::new("open").arg(trimmed).spawn()?;
+    Ok(())
+  }
+  #[cfg(target_os = "linux")]
+  {
+    std::process::Command::new("xdg-open").arg(trimmed).spawn()?;
+    Ok(())
+  }
+  #[cfg(target_os = "windows")]
+  {
+    std::process::Command::new("cmd")
+      .args(["/C", "start", "", trimmed])
+      .spawn()?;
+    Ok(())
   }
 }
 

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use dioxus::desktop::tao::event::Event;
+use dioxus::desktop::tao::event::{Event, WindowEvent};
 use dioxus::desktop::wry::http::Response;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder, use_asset_handler, window};
 use dioxus::prelude::*;
@@ -74,8 +74,8 @@ fn main() {
   let event_tx = open_tx;
   let config = Config::new()
     .with_window(window_builder)
-    .with_custom_event_handler(move |event, _target| {
-      if let Event::Opened { urls } = event {
+    .with_custom_event_handler(move |event, _target| match event {
+      Event::Opened { urls } => {
         for url in urls {
           if let Ok(path) = url.to_file_path()
             && is_epub_path(&path)
@@ -84,6 +84,13 @@ fn main() {
           }
         }
       }
+      Event::WindowEvent {
+        event: WindowEvent::DroppedFile(path),
+        ..
+      } if is_epub_path(path) => {
+        let _ = event_tx.send(path.clone());
+      }
+      _ => {}
     });
   dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
 }

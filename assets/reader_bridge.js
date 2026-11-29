@@ -395,6 +395,22 @@
         return;
       }
 
+      // External links inside the chapter open in the system default browser
+      // (WKWebView does not create popup windows for target="_blank").
+      const extLink = target.closest("#epub-chapter-body a[href]");
+      if (extLink) {
+        const href = (extLink.getAttribute("href") || "").trim();
+        if (
+          href.startsWith("http://") ||
+          href.startsWith("https://") ||
+          href.startsWith("mailto:")
+        ) {
+          event.preventDefault();
+          emit({ kind: "open_external_url", url: href });
+          return;
+        }
+      }
+
       // Clicking an existing highlight mark, note pin, or area box opens its callout popover.
       const annEl = target.closest("[data-ann-id]");
       if (annEl && (getStage()?.contains(annEl) || false)) {
