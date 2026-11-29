@@ -15,3 +15,10 @@
 
 - [x] **Task 6** *(DONE)*: Build three-pane desktop shell (`app_shell.rs`), nested TOC sidebar (`toc_sidebar.rs`), annotation inspector & filter panel (`annotation_panel.rs`), typography/theme popover (`typography_popover.rs`), and native file open/export
 - [x] **Task 7** *(DONE)*: Run full test suite, desktop build verification, `dxui diff` report, and finalize `docs/dioxus-ui-feedback.md`
+
+## Phase 4: Dual Render Mode, Syntax Highlighting & Typography Preferences
+
+- [x] **Task 8** *(DONE)*: Align `dioxus` to 0.7.11 and fix `FB-reader-06` (`class_merge.rs` debug log noise) with tests and feedback log update *(Note: crates.io latest `dioxus` is 0.7.10; `dx 0.7.11` is CLI-only hotfix)*
+- [ ] **Task 9**: Implement EPUB original CSS extraction & `.epub-chapter-body` selector scoping (`src/epub/css_scope.rs`) for Dual Render Mode (Reflowed vs Original CSS)
+- [ ] **Task 10**: Implement zero-dependency Rust-side code block syntax highlighter (`src/epub/highlight.rs`) with language auto-detection & Light/Sepia/Dark token palettes
+- [ ] **Task 11**: Add rich typography controls (paragraph spacing, CJK first-line indent, letter spacing, alignment, render mode, syntax toggle, custom CSS, last-opened directory) with atomic preference persistence (`src/prefs.rs`) and full verification

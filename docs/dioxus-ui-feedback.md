@@ -34,4 +34,11 @@ Tracks concrete defects and ergonomics gaps discovered while building `epub-read
 - **Problem**: Under Rust 1.100 (`edition = "2024"`), `cargo clippy -- -D warnings` flags nested `if let` blocks inside copied `dxui` templates (`dialog_labels.rs`, `slider.rs`, `resizable.rs`) as `clippy::collapsible_if`.
 - **Proposed Fix**: Collapse nested `if` / `if let` chains (or allow `clippy::collapsible_if` in `src/components/ui/mod.rs` header alongside `dead_code, unused_imports`) so source-copy consumers can keep `-D warnings` enabled in CI.
 
+### `FB-reader-06` — `class_merge` logs every expected override (and no-op identical tokens) at `DEBUG` level
+- **Status**: Implemented in `src/components/ui/class_merge.rs` (diffable via `dxui diff`)
+- **Upstream files**: `crates/dioxus-shadcn-core/src/class_merge.rs`, `crates/dioxus-shadcn-cli/templates/class_merge.rs`
+- **Problem**: `dx serve` enables `DEBUG` tracing by default, so `merge_classes` prints 20+ startup lines for routine layout overrides (`p-4 replaces p-6`) and even no-op identical tokens (`w-72 replaces w-72`, `h-full replaces h-full`).
+- **Implemented Fix**: Skip logging when `*replacement == *token`, emit routine replacements at `tracing::trace!`, and keep `tracing::debug!` strictly for unclassified user tokens.
+
+
 

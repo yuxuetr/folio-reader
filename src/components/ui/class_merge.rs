@@ -44,7 +44,9 @@ pub fn merge_classes(component: String, user: &str) -> String {
     .filter_map(|token| {
       let utility = classify(token);
       if utility.is_none() {
-        report(format!("`{token}` is not a Tailwind utility the class merge knows, so it replaces no component class"));
+        report_unknown(format!(
+          "`{token}` is not a Tailwind utility the class merge knows, so it replaces no component class"
+        ));
       }
       utility.map(|utility| (token, utility))
     })
@@ -60,7 +62,9 @@ pub fn merge_classes(component: String, user: &str) -> String {
         && is_subset(own.slots, other.slots)
     });
     if let Some((replacement, _)) = replacement {
-      report(format!("`{replacement}` replaces the component class `{token}`"));
+      if *replacement != *token {
+        report_replacement(format!("`{replacement}` replaces the component class `{token}`"));
+      }
     }
     replacement.is_none()
   });
@@ -73,23 +77,41 @@ pub fn merge_classes(component: String, user: &str) -> String {
   merged
 }
 
-/// Logs each distinct merge decision once, in debug builds, so an override
-/// that did not apply can be traced without reading the stylesheet.
-fn report(message: String) {
+/// Logs an unclassified user token once in debug builds (FB-reader-06).
+fn report_unknown(message: String) {
   #[cfg(debug_assertions)]
   {
-    use std::collections::BTreeSet;
-    use std::sync::Mutex;
-
-    static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if let Ok(mut reported) = REPORTED.lock()
-      && reported.insert(message.clone())
-    {
+    if record_reported(&message) {
       tracing::debug!("dioxus-shadcn class merge (RFC 0076): {message}");
     }
   }
   #[cfg(not(debug_assertions))]
   let _ = message;
+}
+
+/// Logs a distinct utility replacement at `trace` level so normal overrides do
+/// not flood `dx serve` debug output (FB-reader-06).
+fn report_replacement(message: String) {
+  #[cfg(debug_assertions)]
+  {
+    if record_reported(&message) {
+      tracing::trace!("dioxus-shadcn class merge (RFC 0076): {message}");
+    }
+  }
+  #[cfg(not(debug_assertions))]
+  let _ = message;
+}
+
+#[cfg(debug_assertions)]
+fn record_reported(message: &str) -> bool {
+  use std::collections::BTreeSet;
+  use std::sync::Mutex;
+
+  static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+  REPORTED
+    .lock()
+    .map(|mut reported| reported.insert(message.to_string()))
+    .unwrap_or(false)
 }
 
 /// Compares a stored name, which the generated data keeps reversed so
