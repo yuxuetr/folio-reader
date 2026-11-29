@@ -9,18 +9,17 @@ use dioxus::prelude::*;
 
 // Places anchored content with the flip and shift rules of
 // `compute_overlay_placement`, done in the page to avoid a round trip per
-// layout change, and reports Escape and outside interactions to Rust.
-// Supports virtual rect anchoring (`rect = [x, y, width, height]`) and
-// live repositioning while open (FB-reader-01).
+// layout change, updates placement while open when a virtual `anchor_rect`
+// moves, and reports Escape and outside interactions to Rust.
 component_script!(anchored_overlay_script = r#"
 export async function run(dioxus) {
-  const [scopeId, anchorId, preferredSide, align, offset, point, rect] = await dioxus.recv();
+  const [scopeId, anchorId, preferredSide, align, offset, point, initialRect] = await dioxus.recv();
   const content = document.querySelector(`[data-dxui-anchored="${scopeId}"]`);
   if (!content) return;
   const anchor = anchorId ? document.getElementById(anchorId) : null;
-  let currentRect = Array.isArray(rect) && rect.length === 4 ? rect : null;
-  // Without an anchor element, a virtual rect (e.g. a text selection range) or
-  // a viewport point (a context menu's pointer position) acts as the anchor.
+  let currentRect = initialRect;
+  // Without an anchor element, a virtual viewport rect (`[left, top, width,
+  // height]`, such as a text selection box) or a viewport point acts as the anchor.
   const anchorRect = () =>
     anchor
       ? anchor.getBoundingClientRect()
@@ -96,36 +95,33 @@ export async function run(dioxus) {
   await new Promise((resolve) => requestAnimationFrame(resolve));
   if (!content.isConnected || content.hidden) return;
   place();
-  let closed = false;
-  (async () => {
-    while (!closed) {
-      let nextRect;
-      try {
-        nextRect = await dioxus.recv();
-      } catch (_) {
-        break;
-      }
-      if (closed || !Array.isArray(nextRect) || nextRect.length !== 4) break;
-      currentRect = nextRect;
-      place();
-    }
-  })();
   window.addEventListener("resize", place);
   window.addEventListener("scroll", place, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("focusin", onFocusIn);
   document.addEventListener("keydown", onKeyDown);
+  let running = true;
+  (async () => {
+    while (running) {
+      const nextRect = await dioxus.recv();
+      if (!running || !Array.isArray(nextRect)) break;
+      currentRect = nextRect;
+      place();
+    }
+  })();
   await new Promise((resolve) => {
     const observer = new MutationObserver((records) => {
-      const relevant = records.some((r) => r.type === "attributes" || r.removedNodes.length > 0);
-      if (relevant && (!content.isConnected || content.hidden)) {
+      if (!records.some((record) => record.type === "attributes" || record.removedNodes.length > 0)) {
+        return;
+      }
+      if (!content.isConnected || content.hidden) {
         observer.disconnect();
         resolve();
       }
     });
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
   });
-  closed = true;
+  running = false;
   window.removeEventListener("resize", place);
   window.removeEventListener("scroll", place, true);
   document.removeEventListener("pointerdown", onPointerDown, true);
@@ -136,9 +132,9 @@ export async function run(dioxus) {
 }
 "#);
 
-/// Where anchored content goes relative to the element with id `anchor_id`,
-/// a virtual viewport rectangle `anchor_rect` `(left, top, width, height)`,
-/// or a viewport point `anchor_point` when there is no anchor element.
+/// Where anchored content goes relative to the element with id `anchor_id`, a
+/// virtual viewport rectangle `anchor_rect` (`(left, top, width, height)`), or
+/// the viewport point `anchor_point` when there is no anchor element.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AnchoredPlacement {
   pub anchor_id: Option<String>,
@@ -178,9 +174,9 @@ fn dismisses(dismiss: &DismissBehavior, message: &str) -> bool {
 }
 
 /// Positions content next to its anchor and requests close on the dismissal
-/// paths enabled in `dismiss`, each time `open` turns true. When `anchor_rect`
-/// updates while already open, sends the new rectangle to reposition without
-/// tearing down the overlay script.
+/// paths enabled in `dismiss`, each time `open` turns true. While open, updates
+/// to `placement.anchor_rect` reposition the overlay live without restarting
+/// listeners.
 ///
 /// Returns the value for the content's `data-dxui-anchored` attribute.
 pub(crate) fn use_anchored_overlay(
@@ -191,8 +187,8 @@ pub(crate) fn use_anchored_overlay(
 ) -> String {
   let scope_id = use_hook(|| format!("dxui-anchored-{}", next_element_id()));
   let was_open = use_hook(|| Rc::new(Cell::new(false)));
-  let active_script = use_hook(|| Rc::new(RefCell::new(None::<Rc<Script>>)));
-  let last_rect = use_hook(|| Rc::new(Cell::new(None::<(f64, f64, f64, f64)>)));
+  let channel = use_hook(|| Rc::new(RefCell::new(None::<Rc<Script>>)));
+  let sent_rect = use_hook(|| Rc::new(RefCell::new(None::<(f64, f64, f64, f64)>)));
   // Counted among the open overlays, so a dialog under it leaves Escape to
   // it; menus and submenus share Escape through their own scripts.
   use_layer(open);
@@ -201,26 +197,23 @@ pub(crate) fn use_anchored_overlay(
   use_effect(use_reactive(
     (&open, &placement, &dismiss, &on_open_change),
     move |(open, placement, dismiss, on_open_change)| {
-      let previously_open = was_open.replace(open);
       if !open {
-        active_script.borrow_mut().take();
-        last_rect.set(None);
+        was_open.set(false);
+        *channel.borrow_mut() = None;
+        *sent_rect.borrow_mut() = None;
         return;
       }
-      if previously_open {
-        if placement.anchor_rect != last_rect.get() {
-          last_rect.set(placement.anchor_rect);
-          if let (Some(rect), Some(script)) =
-            (placement.anchor_rect, active_script.borrow().as_ref())
-          {
-            let _ = script.send([rect.0, rect.1, rect.2, rect.3]);
-          }
+      if was_open.replace(true) {
+        if placement.anchor_rect != *sent_rect.borrow()
+          && let Some(rect) = placement.anchor_rect
+          && let Some(script) = channel.borrow().clone()
+        {
+          let _ = script.send(rect);
+          *sent_rect.borrow_mut() = Some(rect);
         }
         return;
       }
-      last_rect.set(placement.anchor_rect);
       let script = Rc::new(anchored_overlay_script::start());
-      *active_script.borrow_mut() = Some(script.clone());
       // A send error means the page already finished the script; nothing to place.
       let _ = script.send((
         effect_scope_id.as_str(),
@@ -229,8 +222,10 @@ pub(crate) fn use_anchored_overlay(
         align_name(placement.align),
         placement.side_offset,
         placement.anchor_point,
-        placement.anchor_rect.map(|r| [r.0, r.1, r.2, r.3]),
+        placement.anchor_rect,
       ));
+      *channel.borrow_mut() = Some(script.clone());
+      *sent_rect.borrow_mut() = placement.anchor_rect;
       spawn(async move {
         while let Ok(message) = script.recv::<String>().await {
           if let Some(handler) = on_open_change.filter(|_| dismisses(&dismiss, &message)) {

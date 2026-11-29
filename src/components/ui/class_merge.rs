@@ -30,6 +30,28 @@ fn classify(token: &str) -> Option<Utility<'_>> {
   Some(Utility { variants, important, slots: lookup(utility)? })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReportLevel {
+  Debug,
+  Trace,
+}
+
+fn unclassified_report(token: &str) -> (ReportLevel, String) {
+  (
+    ReportLevel::Debug,
+    format!(
+      "`{token}` is not a Tailwind utility the class merge knows, so it replaces no component class"
+    ),
+  )
+}
+
+fn replacement_report(replacement: &str, token: &str) -> Option<(ReportLevel, String)> {
+  if replacement == token {
+    return None;
+  }
+  Some((ReportLevel::Trace, format!("`{replacement}` replaces the component class `{token}`")))
+}
+
 /// Appends the user class to the component classes and drops each component
 /// utility that a user utility replaces: one that sets every longhand the
 /// component utility sets, under the same variants and importance. A user
@@ -44,9 +66,8 @@ pub fn merge_classes(component: String, user: &str) -> String {
     .filter_map(|token| {
       let utility = classify(token);
       if utility.is_none() {
-        report_unknown(format!(
-          "`{token}` is not a Tailwind utility the class merge knows, so it replaces no component class"
-        ));
+        let (level, message) = unclassified_report(token);
+        report(level, message);
       }
       utility.map(|utility| (token, utility))
     })
@@ -61,10 +82,10 @@ pub fn merge_classes(component: String, user: &str) -> String {
         && other.important == own.important
         && is_subset(own.slots, other.slots)
     });
-    if let Some((replacement, _)) = replacement {
-      if *replacement != *token {
-        report_replacement(format!("`{replacement}` replaces the component class `{token}`"));
-      }
+    if let Some((replacement, _)) = replacement
+      && let Some((level, message)) = replacement_report(replacement, token)
+    {
+      report(level, message);
     }
     replacement.is_none()
   });
@@ -77,41 +98,26 @@ pub fn merge_classes(component: String, user: &str) -> String {
   merged
 }
 
-/// Logs an unclassified user token once in debug builds (FB-reader-06).
-fn report_unknown(message: String) {
+/// Logs each distinct merge decision once, in debug builds, so an override
+/// that did not apply can be traced without reading the stylesheet.
+fn report(level: ReportLevel, message: String) {
   #[cfg(debug_assertions)]
   {
-    if record_reported(&message) {
-      tracing::debug!("dioxus-shadcn class merge (RFC 0076): {message}");
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if let Ok(mut reported) = REPORTED.lock()
+      && reported.insert(message.clone())
+    {
+      match level {
+        ReportLevel::Debug => tracing::debug!("dioxus-shadcn class merge (RFC 0076): {message}"),
+        ReportLevel::Trace => tracing::trace!("dioxus-shadcn class merge (RFC 0076): {message}"),
+      }
     }
   }
   #[cfg(not(debug_assertions))]
-  let _ = message;
-}
-
-/// Logs a distinct utility replacement at `trace` level so normal overrides do
-/// not flood `dx serve` debug output (FB-reader-06).
-fn report_replacement(message: String) {
-  #[cfg(debug_assertions)]
-  {
-    if record_reported(&message) {
-      tracing::trace!("dioxus-shadcn class merge (RFC 0076): {message}");
-    }
-  }
-  #[cfg(not(debug_assertions))]
-  let _ = message;
-}
-
-#[cfg(debug_assertions)]
-fn record_reported(message: &str) -> bool {
-  use std::collections::BTreeSet;
-  use std::sync::Mutex;
-
-  static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-  REPORTED
-    .lock()
-    .map(|mut reported| reported.insert(message.to_string()))
-    .unwrap_or(false)
+  let _ = (level, message);
 }
 
 /// Compares a stored name, which the generated data keeps reversed so

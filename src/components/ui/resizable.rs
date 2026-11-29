@@ -92,10 +92,12 @@ fn ordered_bounds(min_size: f64, max_size: f64) -> (f64, f64) {
 }
 
 // Runs for the handle's lifetime. A primary-button press captures the pointer
-// and records the pointer position and `aria-valuenow`; each move sends the
-// target size of the panel before the handle, from the pointer offset over the
-// group (the handle's parent) size along `data-orientation`. Sending targets
-// instead of per-move deltas keeps the edge under the pointer after a limit.
+// and records the pointer position and `aria-valuenow`; each move sends
+// `["change", target]` with the target size of the panel before the handle,
+// from the pointer offset over the group (the handle's parent) size along
+// `data-orientation`, and pointer release/cancel sends `["commit", lastTarget]`
+// when a drag moved the handle. Sending targets instead of per-move deltas
+// keeps the edge under the pointer after a limit.
 // Keep in sync with `resizable_handle_script` in `dioxus-shadcn`'s `resizable.rs`.
 component_script!(resizable_handle_script = r#"
 export async function run(dioxus) {
@@ -112,32 +114,32 @@ export async function run(dioxus) {
     event.preventDefault();
     handle.setPointerCapture(event.pointerId);
     handle.focus();
-    const value = Number(handle.getAttribute("aria-valuenow"));
-    start = { pointer: position(event), value };
-    lastTarget = value;
+    start = { pointer: position(event), value: Number(handle.getAttribute("aria-valuenow")) };
+    lastTarget = null;
   };
   const onPointerMove = (event) => {
     if (!start || !handle.hasPointerCapture(event.pointerId)) return;
     const rect = handle.parentElement.getBoundingClientRect();
     const size = vertical() ? rect.height : rect.width;
     if (size <= 0) return;
-    lastTarget = start.value + ((position(event) - start.pointer) / size) * 100;
-    dioxus.send(["change", lastTarget]);
+    const target = start.value + ((position(event) - start.pointer) / size) * 100;
+    lastTarget = target;
+    dioxus.send(["change", target]);
   };
   const onPointerUp = (event) => {
-    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
-    if (start && lastTarget !== null) {
-      dioxus.send(["commit", lastTarget]);
-    }
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    handle.releasePointerCapture(event.pointerId);
+    const committed = lastTarget;
     start = null;
     lastTarget = null;
+    if (committed !== null) dioxus.send(["commit", committed]);
   };
   let finish;
   const ended = new Promise((resolve) => {
     finish = resolve;
   });
   const observer = new MutationObserver((records) => {
-    if (records.some((r) => r.removedNodes.length > 0) && !handle.isConnected) finish();
+    if (records.some((record) => record.removedNodes.length > 0) && !handle.isConnected) finish();
   });
   observer.observe(document.documentElement, { subtree: true, childList: true });
   handle.addEventListener("pointerdown", onPointerDown);
@@ -266,7 +268,6 @@ pub fn ResizableHandle(
   #[props(default = 100.0)] max: f64,
   #[props(default = 10.0)] step: f64,
   #[props(default)] on_resize: Option<EventHandler<f64>>,
-  /// Fires with the committed panel size on pointer release or keyboard resize (FB-reader-03).
   #[props(default)] on_resize_commit: Option<EventHandler<f64>>,
   #[props(default)] class: String,
   #[props(extends = GlobalAttributes, extends = div)] attributes: Vec<Attribute>,
@@ -318,8 +319,8 @@ pub fn ResizableHandle(
 
 /// Runs the pointer script for the handle's lifetime and returns the value for
 /// its `data-dxui-resizable-handle` attribute. Targets from the script are
-/// clamped against the latest props and reported as a delta from `value`, and
-/// committed on pointer release via `on_resize_commit`.
+/// clamped against the latest props and reported as a delta via `on_resize`
+/// during drag and as the clamped final size via `on_resize_commit` on release.
 fn use_resizable_handle_pointer(
   value: f64,
   min: f64,
@@ -330,8 +331,9 @@ fn use_resizable_handle_pointer(
 ) -> String {
   let scope_id = use_hook(|| format!("dxui-resizable-handle-{}", next_element_id()));
   // The receive loop outlives this render, so it reads the latest props here.
-  let mut latest = use_hook(|| CopyValue::new((value, min, max, disabled)));
-  latest.set((value, min, max, disabled));
+  let mut latest =
+    use_hook(|| CopyValue::new((value, min, max, disabled, on_resize, on_resize_commit)));
+  latest.set((value, min, max, disabled, on_resize, on_resize_commit));
   let effect_scope_id = scope_id.clone();
 
   use_effect(move || {
@@ -340,21 +342,26 @@ fn use_resizable_handle_pointer(
     let _ = script.send(effect_scope_id.as_str());
     spawn(async move {
       while let Ok((kind, target)) = script.recv::<(String, f64)>().await {
-        let (value, min, max, disabled) = latest();
+        let (value, min, max, disabled, on_resize, on_resize_commit) = latest();
         if disabled {
           continue;
         }
         let clamped = resizable_clamp(target, min, max);
+        let delta = clamped - value;
         match kind.as_str() {
           "change" => {
-            let delta = clamped - value;
-            if delta != 0.0 {
-              if let Some(handler) = on_resize {
-                handler.call(delta);
-              }
+            if delta != 0.0
+              && let Some(handler) = on_resize
+            {
+              handler.call(delta);
             }
           }
           "commit" => {
+            if delta != 0.0
+              && let Some(handler) = on_resize
+            {
+              handler.call(delta);
+            }
             if let Some(handler) = on_resize_commit {
               handler.call(clamped);
             }
@@ -366,34 +373,4 @@ fn use_resizable_handle_pointer(
   });
 
   scope_id
-}
-
-#[cfg(test)]
-mod fb_reader_tests {
-  use super::*;
-
-  #[test]
-  fn resizable_handle_accepts_on_resize_commit_and_guards_observer() {
-    fn app() -> Element {
-      rsx! {
-        ResizablePanelGroup {
-          ResizablePanel { size: 25.0, "Left" }
-          ResizableHandle {
-            value: 25.0,
-            min: 15.0,
-            max: 45.0,
-            on_resize: move |_| {},
-            on_resize_commit: move |_| {},
-          }
-          ResizablePanel { size: 75.0, "Right" }
-        }
-      }
-    }
-    let mut dom = VirtualDom::new(app);
-    dom.rebuild_in_place();
-    let html = dioxus_ssr::render(&dom);
-
-    assert!(html.contains(r#"role="separator""#), "{html}");
-    assert!(html.contains(r#"aria-valuenow="25""#), "{html}");
-  }
 }

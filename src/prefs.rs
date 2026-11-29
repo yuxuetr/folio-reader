@@ -266,15 +266,17 @@ mod tests {
     let _ = fs::remove_file(&path);
     let store = PrefsStore::with_path(path.clone());
 
-    let mut prefs = ReaderPrefs::default();
-    prefs.theme = ReaderTheme::Sepia;
-    prefs.render_mode = RenderMode::OriginalCss;
-    prefs.code_highlight = false;
-    prefs.text_indent_em = 2.0;
-    prefs.paragraph_spacing_em = 1.4;
-    prefs.letter_spacing_em = 0.04;
-    prefs.custom_css = "p { line-height: 2; }".to_string();
-    prefs.last_open_dir = Some("/tmp".to_string());
+    let prefs = ReaderPrefs {
+      theme: ReaderTheme::Sepia,
+      render_mode: RenderMode::OriginalCss,
+      code_highlight: false,
+      text_indent_em: 2.0,
+      paragraph_spacing_em: 1.4,
+      letter_spacing_em: 0.04,
+      custom_css: "p { line-height: 2; }".to_string(),
+      last_open_dir: Some("/tmp".to_string()),
+      ..ReaderPrefs::default()
+    };
 
     store.save(&prefs).expect("prefs save should succeed");
     let loaded = store.load();
