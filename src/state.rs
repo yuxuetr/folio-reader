@@ -31,6 +31,8 @@ pub struct ReaderState {
   pub chapter_index: Signal<usize>,
   pub pending_fragment: Signal<Option<String>>,
   pub scroll_to_annotation: Signal<Option<String>>,
+  /// Pending `(query, occurrence_in_chapter)` to scroll & highlight in the reader viewport.
+  pub scroll_to_match: Signal<Option<(String, usize)>>,
   pub annotations: Signal<Vec<Annotation>>,
   pub active_tool: Signal<ReaderToolMode>,
   pub default_color: Signal<HighlightColor>,
@@ -75,6 +77,7 @@ impl ReaderState {
       chapter_index: use_signal(|| initial_chapter),
       pending_fragment: use_signal(|| None),
       scroll_to_annotation: use_signal(|| None),
+      scroll_to_match: use_signal(|| None),
       annotations: use_signal(|| loaded.annotations),
       active_tool: use_signal(|| ReaderToolMode::Select),
       default_color: use_signal(|| HighlightColor::Yellow),
@@ -183,6 +186,7 @@ impl ReaderState {
     self.chapter_index.set(chapter);
     self.pending_fragment.set(None);
     self.scroll_to_annotation.set(None);
+    self.scroll_to_match.set(None);
     self.selected_annotation_id.set(None);
     self.annotations.set(loaded.annotations);
     self.notify("已加载电子书");
@@ -270,8 +274,20 @@ impl ReaderState {
     if let Some(idx) = self.book.read().chapter_index_by_href(&href) {
       self.chapter_index.set(idx);
     }
+    self.pending_fragment.set(None);
+    self.scroll_to_match.set(None);
     self.selected_annotation_id.set(Some(ann_id.clone()));
     self.scroll_to_annotation.set(Some(ann_id));
+  }
+
+  pub fn jump_to_search_hit(mut self, chapter_index: usize, query: String, occurrence: usize) {
+    let max_idx = self.book.read().chapters.len().saturating_sub(1);
+    let clamped = chapter_index.min(max_idx);
+    self.pending_fragment.set(None);
+    self.scroll_to_annotation.set(None);
+    self.chapter_index.set(clamped);
+    self.scroll_to_match.set(Some((query, occurrence)));
+    self.persist();
   }
 
   pub fn persist(self) {

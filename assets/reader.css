@@ -578,3 +578,23 @@
 .epub-flash {
   animation: epub-pulse-ring 750ms ease-out 2;
 }
+
+/* Search result keyword pill (in Cmd+K modal & Annotation Inspector) */
+.epub-search-hit-pill {
+  background-color: var(--ann-yellow-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+/* Non-destructive overlay box flashing a jumped full-text search hit */
+.epub-search-flash {
+  position: absolute;
+  pointer-events: none;
+  background-color: var(--ann-yellow-bg);
+  border: 1.5px solid var(--ann-yellow-stroke);
+  border-radius: 4px;
+  z-index: 15;
+  animation: epub-pulse-ring 750ms ease-out 2;
+}

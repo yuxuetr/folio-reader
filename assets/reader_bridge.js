@@ -15,6 +15,8 @@
     areaAnnotations: [],
     activeId: null,
     pendingScrollAnnId: null,
+    pendingScrollMatch: null,
+    flashTimer: null,
     emit: null,
     observer: null,
     drag: null,
@@ -531,6 +533,11 @@
           this.scrollToAnnotation(targetId);
         }
       }
+      if (state.pendingScrollMatch) {
+        const pending = state.pendingScrollMatch;
+        state.pendingScrollMatch = null;
+        this.scrollToMatch(pending.query, pending.occurrence);
+      }
     },
     setActiveAnnotation(id) {
       updateActiveClass(id);
@@ -541,12 +548,103 @@
     },
     scrollToFragment(fragment) {
       if (!fragment) {
+        // Avoid clobbering an explicit jump to an annotation or search hit.
+        if (state.pendingScrollAnnId || state.pendingScrollMatch) return;
         const vp = document.getElementById("epub-reader-scroll");
         if (vp) vp.scrollTop = 0;
         return;
       }
       const el = document.getElementById(fragment);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    scrollToMatch(query, occurrence) {
+      const body = getBody();
+      const stage = getStage();
+      const layer = getAreaLayer();
+      const vp = document.getElementById("epub-reader-scroll");
+      if (!body || !stage || !layer || !query) return;
+
+      const needle = String(query).trim().toLowerCase();
+      if (!needle) return;
+
+      const { nodes, fullText } = collectTextNodes(body);
+      const lower = fullText.toLowerCase();
+      const targetOcc = Math.max(0, Number(occurrence) || 0);
+
+      let from = 0;
+      let matchStart = -1;
+      let firstStart = -1;
+      let count = 0;
+      while (from <= lower.length) {
+        const found = lower.indexOf(needle, from);
+        if (found < 0) break;
+        if (firstStart < 0) firstStart = found;
+        if (count === targetOcc) {
+          matchStart = found;
+          break;
+        }
+        count += 1;
+        from = found + Math.max(1, needle.length);
+      }
+      if (matchStart < 0) matchStart = firstStart;
+      if (matchStart < 0) {
+        // Chapter DOM may still be swapping; defer until `syncAnnotations` paints.
+        state.pendingScrollMatch = { query, occurrence: targetOcc };
+        return;
+      }
+
+      const matchEnd = matchStart + needle.length;
+      let startNode = null;
+      let startOffset = 0;
+      let endNode = null;
+      let endOffset = 0;
+      for (const entry of nodes) {
+        if (!startNode && matchStart >= entry.start && matchStart < entry.end) {
+          startNode = entry.node;
+          startOffset = matchStart - entry.start;
+        }
+        if (matchEnd > entry.start && matchEnd <= entry.end) {
+          endNode = entry.node;
+          endOffset = matchEnd - entry.start;
+          break;
+        }
+      }
+      if (!startNode || !endNode) return;
+
+      const range = document.createRange();
+      range.setStart(startNode, startOffset);
+      range.setEnd(endNode, endOffset);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      if (!rects.length) return;
+
+      // Scroll viewport smoothly to center the matched phrase.
+      const firstRect = rects[0];
+      if (vp) {
+        const vpRect = vp.getBoundingClientRect();
+        const delta = firstRect.top - vpRect.top - vpRect.height * 0.38;
+        vp.scrollTo({ top: Math.max(0, vp.scrollTop + delta), behavior: "smooth" });
+      }
+
+      // Render non-destructive flash highlight boxes on the overlay layer (zero text DOM mutation).
+      layer.querySelectorAll(".epub-search-flash").forEach((el) => el.remove());
+      const stageRect = stage.getBoundingClientRect();
+      for (const r of rects) {
+        const box = document.createElement("div");
+        box.className = "epub-search-flash";
+        box.style.left = `${Math.round(r.left - stageRect.left - 2)}px`;
+        box.style.top = `${Math.round(r.top - stageRect.top - 1)}px`;
+        box.style.width = `${Math.round(r.width + 4)}px`;
+        box.style.height = `${Math.round(r.height + 2)}px`;
+        layer.appendChild(box);
+      }
+      if (state.flashTimer) clearTimeout(state.flashTimer);
+      state.flashTimer = setTimeout(() => {
+        const currentLayer = getAreaLayer();
+        if (currentLayer) {
+          currentLayer.querySelectorAll(".epub-search-flash").forEach((el) => el.remove());
+        }
+        state.flashTimer = null;
+      }, 2400);
     },
     scrollToAnnotation(id) {
       const stage = getStage();

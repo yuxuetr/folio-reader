@@ -14,6 +14,7 @@ use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::Separator;
 use crate::components::ui::textarea::{Textarea, TextareaSize};
+use crate::epub::split_highlight_parts;
 use crate::state::use_reader_state;
 
 #[component]
@@ -22,20 +23,38 @@ pub fn AnnotationPanel() -> Element {
   let mut color_filter = use_signal(String::new);
   let mut kind_filter = use_signal(String::new);
   let mut search_query = use_signal(String::new);
+  let mut chapter_only = use_signal(|| false);
   let mut editing_id = use_signal(|| None::<String>);
   let mut editing_note = use_signal(String::new);
 
   let all_annotations = state.annotations.read().clone();
   let total_count = all_annotations.len();
 
+  let current_chapter_href = {
+    let book = state.book.read();
+    let idx = (state.chapter_index)();
+    book
+      .chapters
+      .get(idx)
+      .map(|c| c.href.clone())
+      .unwrap_or_default()
+  };
+
   let active_color = HighlightColor::from_key(&color_filter.read());
   let active_kind = kind_filter.read().clone();
-  let query_lower = search_query.read().trim().to_lowercase();
+  let query_trimmed = search_query.read().trim().to_string();
+  let query_lower = query_trimmed.to_lowercase();
+  let only_current_chapter = (chapter_only)();
+  let has_active_filters =
+    active_color.is_some() || !active_kind.is_empty() || !query_lower.is_empty() || only_current_chapter;
 
   let filtered: Vec<Annotation> = all_annotations
     .iter()
     .rev()
     .filter(|ann| {
+      if only_current_chapter && ann.chapter_href != current_chapter_href {
+        return false;
+      }
       if let Some(c) = active_color
         && ann.color != c
       {
@@ -59,7 +78,8 @@ pub fn AnnotationPanel() -> Element {
         let in_excerpt = ann.display_excerpt().to_lowercase().contains(&query_lower);
         let in_note = ann.note.to_lowercase().contains(&query_lower);
         let in_chapter = ann.chapter_title.to_lowercase().contains(&query_lower);
-        if !in_excerpt && !in_note && !in_chapter {
+        let in_color = ann.color.label_full().to_lowercase().contains(&query_lower);
+        if !in_excerpt && !in_note && !in_chapter && !in_color {
           return false;
         }
       }
@@ -131,9 +151,43 @@ pub fn AnnotationPanel() -> Element {
       div { class: "flex flex-col gap-2 px-3 py-2.5",
         Input {
           size: InputSize::Sm,
-          placeholder: "筛选摘录、批注或章节…",
+          placeholder: "检索摘录、批注、章节或颜色…",
           value: "{search_query}",
           on_value_change: move |val| search_query.set(val),
+        }
+        div { class: "flex items-center justify-between gap-1.5",
+          div { class: "flex items-center gap-1",
+            Button {
+              size: ButtonSize::Xs,
+              variant: if !only_current_chapter { ButtonVariant::Primary } else { ButtonVariant::Outline },
+              onclick: move |_| chapter_only.set(false),
+              "全书"
+            }
+            Button {
+              size: ButtonSize::Xs,
+              variant: if only_current_chapter { ButtonVariant::Primary } else { ButtonVariant::Outline },
+              onclick: move |_| chapter_only.set(true),
+              "本章"
+            }
+          }
+          if has_active_filters {
+            div { class: "flex items-center gap-1.5",
+              span { class: "text-[11px] text-muted-foreground tabular-nums",
+                "{filtered.len()}/{total_count}"
+              }
+              Button {
+                size: ButtonSize::Xs,
+                variant: ButtonVariant::Ghost,
+                onclick: move |_| {
+                  color_filter.set(String::new());
+                  kind_filter.set(String::new());
+                  search_query.set(String::new());
+                  chapter_only.set(false);
+                },
+                "清空"
+              }
+            }
+          }
         }
         Filter {
           label: Some("按 Mac Preview 颜色筛选".to_string()),
@@ -189,6 +243,8 @@ pub fn AnnotationPanel() -> Element {
                   let note_text = ann.note.clone();
                   let chapter_label = ann.chapter_title.clone();
                   let kind_label = ann.kind_label_zh();
+                  let excerpt_hl = split_highlight_parts(&excerpt, &query_trimmed);
+                  let note_hl = split_highlight_parts(&note_text, &query_trimmed);
 
                   rsx! {
                     Card { key: "{ann_id}", class: "{card_class}",
@@ -217,7 +273,13 @@ pub fn AnnotationPanel() -> Element {
                             let id = ann_id.clone();
                             move |_| state.jump_to_annotation(&id)
                           },
-                          "“{excerpt}”"
+                          if let Some((before, matched, after)) = excerpt_hl {
+                            "“{before}"
+                            mark { class: "epub-search-hit-pill", "{matched}" }
+                            "{after}”"
+                          } else {
+                            "“{excerpt}”"
+                          }
                         }
 
                         // Note display or inline editor
@@ -254,7 +316,13 @@ pub fn AnnotationPanel() -> Element {
                           }
                         } else if !note_text.trim().is_empty() {
                           div { class: "rounded-md bg-muted/60 px-2.5 py-1.5 text-xs leading-relaxed text-foreground",
-                            "{note_text}"
+                            if let Some((before, matched, after)) = note_hl {
+                              "{before}"
+                              mark { class: "epub-search-hit-pill", "{matched}" }
+                              "{after}"
+                            } else {
+                              "{note_text}"
+                            }
                           }
                         }
 

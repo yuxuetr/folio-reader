@@ -296,6 +296,18 @@ pub fn ReaderPane() -> Element {
     }
   });
 
+  // Scroll & flash matched phrase when jumped to from global full-text search.
+  use_effect(move || {
+    let target = (state.scroll_to_match)();
+    if let Some((query, occ)) = target {
+      let query_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
+      let _ = document::eval(&format!(
+        "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToMatch({query_json}, {occ}); }});"
+      ));
+      state.scroll_to_match.set(None);
+    }
+  });
+
   let custom_scoped_css = use_memo(move || {
     let raw = state.prefs.read().custom_css.clone();
     if raw.trim().is_empty() {

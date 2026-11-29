@@ -171,7 +171,18 @@ impl fmt::Debug for ResourceBacking {
 pub struct SearchHit {
   pub chapter_index: usize,
   pub chapter_title: String,
-  pub snippet: String,
+  pub snippet_before: String,
+  pub snippet_match: String,
+  pub snippet_after: String,
+  /// 0-based occurrence index of the query inside this chapter.
+  pub occurrence_in_chapter: usize,
+}
+
+impl SearchHit {
+  #[cfg(test)]
+  pub fn full_snippet(&self) -> String {
+    format!("{}{}{}", self.snippet_before, self.snippet_match, self.snippet_after)
+  }
 }
 
 #[derive(Debug)]
@@ -315,30 +326,31 @@ impl EpubBook {
     }
   }
 
-  /// Searches plain text across all chapters and returns context snippets.
+  /// Searches plain text across all chapters and returns Unicode-safe context snippets
+  /// with exact match spans and per-chapter occurrence indices.
   pub fn search(&self, query: &str, max_results: usize) -> Vec<SearchHit> {
     let trimmed = query.trim();
     if trimmed.is_empty() || max_results == 0 {
       return Vec::new();
     }
-    let needle = trimmed.to_lowercase();
+    let needle_lower = trimmed.to_lowercase();
     let mut hits = Vec::new();
 
     for ch in &self.chapters {
-      let hay_lower = ch.plain_text.to_lowercase();
-      let mut search_from = 0;
-      while let Some(rel) = hay_lower[search_from..].find(&needle) {
-        let match_byte = search_from + rel;
-        let snippet = extract_snippet(&ch.plain_text, match_byte, needle.len());
+      let matches = find_case_insensitive_byte_ranges(&ch.plain_text, &needle_lower);
+      for (occ, (start, end)) in matches.into_iter().enumerate() {
+        let (before, matched, after) = extract_snippet_parts(&ch.plain_text, start, end);
         hits.push(SearchHit {
           chapter_index: ch.index,
           chapter_title: ch.title.clone(),
-          snippet,
+          snippet_before: before,
+          snippet_match: matched,
+          snippet_after: after,
+          occurrence_in_chapter: occ,
         });
         if hits.len() >= max_results {
           return hits;
         }
-        search_from = match_byte + needle.len().max(1);
       }
     }
     hits
@@ -367,20 +379,106 @@ fn lookup_mime(mime_types: &HashMap<String, String>, normalized: &str) -> String
   parser::guess_mime_from_path(normalized).to_string()
 }
 
-fn extract_snippet(text: &str, byte_index: usize, needle_len: usize) -> String {
-  // Snap safely to UTF-8 char boundaries around `byte_index`.
-  let clamped = byte_index.min(text.len());
-  let mut start = clamped.saturating_sub(48);
-  while start > 0 && !text.is_char_boundary(start) {
-    start -= 1;
+/// Splits `text` around the first case-insensitive match of `query` for safe UI highlighting.
+pub fn split_highlight_parts(text: &str, query: &str) -> Option<(String, String, String)> {
+  let trimmed = query.trim();
+  if trimmed.is_empty() || text.is_empty() {
+    return None;
   }
-  let mut end = (clamped + needle_len + 64).min(text.len());
-  while end < text.len() && !text.is_char_boundary(end) {
-    end += 1;
+  let needle_lower = trimmed.to_lowercase();
+  let (start, end) = find_case_insensitive_byte_ranges(text, &needle_lower)
+    .into_iter()
+    .next()?;
+  Some((
+    text[..start].to_string(),
+    text[start..end].to_string(),
+    text[end..].to_string(),
+  ))
+}
+
+/// Finds all non-overlapping case-insensitive byte ranges `(start, end)` in `text`
+/// matching `needle_lower`, remaining accurate even when Unicode `to_lowercase()`
+/// expands or contracts UTF-8 byte lengths (e.g. `İ` -> `i\u{307}`).
+fn find_case_insensitive_byte_ranges(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
+  if needle_lower.is_empty() || text.is_empty() {
+    return Vec::new();
   }
-  let prefix = if start > 0 { "…" } else { "" };
-  let suffix = if end < text.len() { "…" } else { "" };
-  format!("{prefix}{}{suffix}", text[start..end].trim())
+  let hay_lower = text.to_lowercase();
+  let mut ranges = Vec::new();
+
+  // Fast path: when byte lengths match (true for virtually all ASCII and CJK text),
+  // lowercase byte offsets map 1:1 to original text offsets if both sit on char boundaries.
+  if hay_lower.len() == text.len() {
+    let mut from = 0;
+    while let Some(rel) = hay_lower[from..].find(needle_lower) {
+      let start = from + rel;
+      let end = start + needle_lower.len();
+      if text.is_char_boundary(start) && text.is_char_boundary(end) {
+        ranges.push((start, end));
+        from = end.max(start + 1);
+      } else {
+        ranges.clear();
+        break;
+      }
+    }
+    if !ranges.is_empty() || !hay_lower.contains(needle_lower) {
+      return ranges;
+    }
+  }
+
+  // General Unicode path: build a byte-offset map from each byte of `hay_lower`
+  // back to the corresponding original `text` char start/end byte indices.
+  let mut lower_buf = String::with_capacity(text.len());
+  let mut lower_to_orig_start: Vec<usize> = Vec::with_capacity(text.len());
+  let mut lower_to_orig_end: Vec<usize> = Vec::with_capacity(text.len());
+  for (orig_start, ch) in text.char_indices() {
+    let orig_end = orig_start + ch.len_utf8();
+    for lc in ch.to_lowercase() {
+      let mut tmp = [0u8; 4];
+      let encoded = lc.encode_utf8(&mut tmp);
+      lower_buf.push_str(encoded);
+      for _ in 0..encoded.len() {
+        lower_to_orig_start.push(orig_start);
+        lower_to_orig_end.push(orig_end);
+      }
+    }
+  }
+
+  let mut from = 0;
+  while let Some(rel) = lower_buf[from..].find(needle_lower) {
+    let start_l = from + rel;
+    let end_l = start_l + needle_lower.len();
+    if let (Some(&orig_s), Some(&orig_e)) = (
+      lower_to_orig_start.get(start_l),
+      lower_to_orig_end.get(end_l.saturating_sub(1)),
+    ) && orig_s < orig_e
+    {
+      ranges.push((orig_s, orig_e));
+    }
+    from = end_l.max(start_l + 1);
+  }
+  ranges
+}
+
+fn extract_snippet_parts(text: &str, match_start: usize, match_end: usize) -> (String, String, String) {
+  let clamped_start = match_start.min(text.len());
+  let clamped_end = match_end.clamp(clamped_start, text.len());
+
+  let mut win_start = clamped_start.saturating_sub(48);
+  while win_start > 0 && !text.is_char_boundary(win_start) {
+    win_start -= 1;
+  }
+  let mut win_end = (clamped_end + 64).min(text.len());
+  while win_end < text.len() && !text.is_char_boundary(win_end) {
+    win_end += 1;
+  }
+
+  let prefix = if win_start > 0 { "…" } else { "" };
+  let suffix = if win_end < text.len() { "…" } else { "" };
+  let before = format!("{prefix}{}", text[win_start..clamped_start].trim_start());
+  let matched = text[clamped_start..clamped_end].to_string();
+  let after = format!("{}{suffix}", text[clamped_end..win_end].trim_end());
+  (before, matched, after)
 }
 
 fn build_demo_epub_bytes() -> Result<Vec<u8>, EpubError> {
@@ -700,7 +798,24 @@ mod tests {
 
     let hits = book.search("epub 2", 10);
     assert_eq!(hits.len(), 1);
-    assert!(hits[0].snippet.contains("Hello EPUB 2 world!"));
+    assert_eq!(hits[0].snippet_match, "EPUB 2");
+    assert_eq!(hits[0].occurrence_in_chapter, 0);
+    assert!(hits[0].full_snippet().contains("Hello EPUB 2 world!"));
+  }
+
+  #[test]
+  fn search_and_highlight_handle_unicode_case_expansion_safely() {
+    // Turkish dotted capital 'İ' (2 bytes) lowercases to 'i' + combining dot (3 bytes).
+    let text = "Visit İstanbul and learn Rust ownership in RUST today.";
+    let parts = split_highlight_parts(text, "rust").expect("should match rust");
+    assert_eq!(parts.0, "Visit İstanbul and learn ");
+    assert_eq!(parts.1, "Rust");
+    assert_eq!(parts.2, " ownership in RUST today.");
+
+    let ranges = find_case_insensitive_byte_ranges(text, "rust");
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(&text[ranges[0].0..ranges[0].1], "Rust");
+    assert_eq!(&text[ranges[1].0..ranges[1].1], "RUST");
   }
 
   #[test]
