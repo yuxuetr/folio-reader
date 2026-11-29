@@ -1,0 +1,9 @@
+[application]
+name = "epub-reader"
+default_platform = "desktop"
+
+[web.app]
+title = "EPUB Reader"
+
+[desktop]
+title = "EPUB Reader"
