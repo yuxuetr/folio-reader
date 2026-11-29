@@ -106,6 +106,20 @@ cargo test
 
 > **Note for macOS developers with `LD_LIBRARY_PATH=/opt/homebrew/lib`**: Folio automatically detects polluted `LD_LIBRARY_PATH` / `DYLD_*` variables at startup and re-execs itself in-place (preserving PID for `dx serve`) to prevent Homebrew `libpng`/`libtiff` from colliding with Apple's `ImageIO` / `ShareKit` inside `WKWebView`.
 
+### Download Prebuilt Releases (macOS / Windows / Linux)
+
+Prebuilt installers and portable archives are published automatically via [`.github/workflows/release.yml`](.github/workflows/release.yml) on every `v*` tag (and can also be tested via manual `workflow_dispatch`):
+
+- **macOS (Apple Silicon / arm64)**: `Folio-<version>-macos-arm64.dmg`
+- **Windows (x64)**: `Folio-<version>-windows-x64-setup.exe` (NSIS installer) & `Folio-<version>-windows-x64-portable.zip`
+- **Linux (x64)**: `Folio-<version>-linux-x64.deb` (Debian/Ubuntu) & `Folio-<version>-linux-x64.AppImage`
+
+To cut a new release, bump `version` in `Cargo.toml`, tag `v<version>`, and push the tag:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
 ### Install to `/Applications` (macOS)
 
 Build a release `Folio.app` bundle (with native macOS icon & `.epub` document association) and install it directly into `/Applications`:

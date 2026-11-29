@@ -1,0 +1,321 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag label (e.g. v0.2.0; defaults to v<Cargo.toml version>)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Build and upload workflow artifacts only (skip creating a GitHub Release)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  DX_CLI_VERSION: "0.7.10"
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and release mode
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(awk -F'"' '/^version *= *"/ { print $2; exit }' Cargo.toml)"
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          else
+            INPUT_TAG="${{ inputs.tag }}"
+            if [[ -n "${INPUT_TAG}" ]]; then
+              TAG="${INPUT_TAG}"
+            else
+              TAG="v${CARGO_VERSION}"
+            fi
+            if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+              SHOULD_RELEASE="false"
+            else
+              SHOULD_RELEASE="true"
+            fi
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "should_release=${SHOULD_RELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release metadata: tag=${TAG}, version=${VERSION}, should_release=${SHOULD_RELEASE}"
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS (arm64)
+            os: macos-latest
+            platform_id: macos-arm64
+          - label: Windows (x64)
+            os: windows-latest
+            platform_id: windows-x64
+          - label: Linux (x64)
+            os: ubuntu-22.04
+            platform_id: linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            curl \
+            wget \
+            file \
+            libssl-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            libxdo-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform_id }}
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install Dioxus CLI (dx ${{ env.DX_CLI_VERSION }})
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo binstall "dioxus-cli@${{ env.DX_CLI_VERSION }}" --no-confirm --locked
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Bundle macOS DMG (arm64)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+
+          mkdir -p dist-macos dmg-stage release-assets
+          dx bundle --platform desktop --package-types macos --release --out-dir dist-macos
+
+          BUILT_APP="$(find dist-macos -maxdepth 3 -type d -name '*.app' | head -n 1)"
+          if [[ -z "${BUILT_APP}" || ! -d "${BUILT_APP}" ]]; then
+            echo "Error: dx bundle did not produce a .app bundle" >&2
+            exit 1
+          fi
+
+          TARGET_APP="dmg-stage/Folio.app"
+          ditto "${BUILT_APP}" "${TARGET_APP}"
+
+          PLIST="${TARGET_APP}/Contents/Info.plist"
+          PLIST_BUDDY="/usr/libexec/PlistBuddy"
+          plist_set() {
+            "${PLIST_BUDDY}" -c "Delete :$1" "${PLIST}" >/dev/null 2>&1 || true
+            "${PLIST_BUDDY}" -c "Add :$1 $2 $3" "${PLIST}"
+          }
+
+          plist_set "CFBundleDisplayName" "string" "Folio"
+          plist_set "CFBundleName" "string" "Folio"
+          plist_set "CFBundleShortVersionString" "string" "${RELEASE_VERSION}"
+          plist_set "NSHighResolutionCapable" "bool" "true"
+
+          ICON_FILE="$(find "${TARGET_APP}/Contents/Resources" -maxdepth 1 -type f -name '*.icns' -exec basename {} \; | head -n 1)"
+          ICON_FILE="${ICON_FILE:-FolioReader.icns}"
+
+          "${PLIST_BUDDY}" -c "Delete :CFBundleDocumentTypes" "${PLIST}" >/dev/null 2>&1 || true
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes array" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0 dict" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string 'EPUB Document'" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeIconFile string ${ICON_FILE}" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Default" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 string epub" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:1 string EPUB" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string org.idpf.epub-container" "${PLIST}"
+          "${PLIST_BUDDY}" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:1 string com.apple.ibooks.epub" "${PLIST}"
+
+          codesign --force --deep --sign - "${TARGET_APP}"
+          codesign --verify --deep --strict "${TARGET_APP}"
+
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create \
+            -volname "Folio" \
+            -srcfolder dmg-stage \
+            -ov \
+            -format UDZO \
+            "release-assets/Folio-${RELEASE_VERSION}-macos-arm64.dmg"
+
+          ls -lh release-assets/
+
+      - name: Bundle Windows NSIS installer and portable ZIP (x64)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist-windows, release-assets | Out-Null
+
+          dx bundle --platform desktop --package-types nsis --release --out-dir dist-windows
+          if ($LASTEXITCODE -ne 0) {
+            throw "dx bundle (nsis) failed with exit code $LASTEXITCODE"
+          }
+
+          $installer = Get-ChildItem -Path dist-windows -Recurse -File -Filter "*.exe" |
+            Sort-Object Length -Descending |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "dx bundle did not produce an NSIS .exe installer under dist-windows"
+          }
+
+          $installerOut = "release-assets/Folio-$($env:RELEASE_VERSION)-windows-x64-setup.exe"
+          Copy-Item -Path $installer.FullName -Destination $installerOut -Force
+
+          $releaseExes = Get-ChildItem -Path "target/dx/folio-reader" -Recurse -File -Filter "*.exe" |
+            Where-Object { $_.FullName -match "release" -and $_.Name -notmatch "setup|uninstall" }
+          $appExe = $releaseExes |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName "assets") } |
+            Select-Object -First 1
+          if (-not $appExe) {
+            $appExe = $releaseExes | Select-Object -First 1
+          }
+          if (-not $appExe) {
+            throw "Could not locate built desktop .exe under target/dx/folio-reader"
+          }
+          Write-Host "Packaging Windows portable bundle from: $($appExe.DirectoryName)"
+
+          $portableStage = "portable-stage/Folio"
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item -Path (Join-Path $appExe.DirectoryName "*") -Destination $portableStage -Recurse -Force
+
+          $portableZip = "release-assets/Folio-$($env:RELEASE_VERSION)-windows-x64-portable.zip"
+          Compress-Archive -Path $portableStage -DestinationPath $portableZip -Force
+
+          Get-ChildItem -Path release-assets | Format-Table Name, Length -AutoSize
+
+      - name: Bundle Linux DEB and AppImage (x64)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux-deb dist-linux-appimage release-assets
+
+          dx bundle --platform desktop --package-types deb --release --out-dir dist-linux-deb
+          DEB_FILE="$(find dist-linux-deb -type f -name '*.deb' | head -n 1)"
+          if [[ -z "${DEB_FILE}" || ! -f "${DEB_FILE}" ]]; then
+            echo "Error: dx bundle did not produce a .deb package" >&2
+            exit 1
+          fi
+          cp "${DEB_FILE}" "release-assets/Folio-${RELEASE_VERSION}-linux-x64.deb"
+
+          dx bundle --platform desktop --package-types appimage --release --out-dir dist-linux-appimage
+          APPIMAGE_FILE="$(find dist-linux-appimage -type f -name '*.AppImage' | head -n 1)"
+          if [[ -z "${APPIMAGE_FILE}" || ! -f "${APPIMAGE_FILE}" ]]; then
+            echo "Error: dx bundle did not produce an .AppImage package" >&2
+            exit 1
+          fi
+          cp "${APPIMAGE_FILE}" "release-assets/Folio-${RELEASE_VERSION}-linux-x64.AppImage"
+          chmod +x "release-assets/Folio-${RELEASE_VERSION}-linux-x64.AppImage"
+
+          ls -lh release-assets/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-${{ matrix.platform_id }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.should_release == 'true' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Folio ${{ needs.prepare.outputs.tag }}
+          draft: false
+          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
+          generate_release_notes: true
+          body: |
+            ## Downloads
+
+            - **macOS (Apple Silicon / arm64)**: `Folio-${{ needs.prepare.outputs.version }}-macos-arm64.dmg`
+              - Drag `Folio.app` into `/Applications`. Because the bundle is ad-hoc signed, if macOS Gatekeeper blocks first launch, run:
+                `xattr -dr com.apple.quarantine /Applications/Folio.app`
+            - **Windows (x64)**:
+              - Installer: `Folio-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe`
+              - Portable: `Folio-${{ needs.prepare.outputs.version }}-windows-x64-portable.zip`
+            - **Linux (x64)**:
+              - Debian / Ubuntu: `Folio-${{ needs.prepare.outputs.version }}-linux-x64.deb` (`sudo apt install ./Folio-*.deb`)
+              - Universal AppImage: `Folio-${{ needs.prepare.outputs.version }}-linux-x64.AppImage` (`chmod +x` and run; requires WebKitGTK 4.1)
+
+            Checksums for all artifacts are included in `SHA256SUMS.txt`.
+          files: |
+            release-assets/*

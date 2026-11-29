@@ -107,6 +107,20 @@ cargo test
 
 > **macOS 提示**：若终端环境设置了 `LD_LIBRARY_PATH=/opt/homebrew/lib`，Folio 会在 `main()` 最早期自动检测并同 PID 原地 `exec` 清理该变量，避免 Apple `ImageIO` / `ShareKit` 误载 Homebrew `libpng`/`libtiff` 引发崩溃，同时完全兼容 `dx serve` 热重载。
 
+### 下载预编译安装包（macOS / Windows / Linux）
+
+仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送 `v*` 版本标签时会自动构建并发布三端安装包（亦可在 GitHub Actions 页面通过 `workflow_dispatch` 手动试跑）：
+
+- **macOS（Apple Silicon / arm64）**：`Folio-<version>-macos-arm64.dmg`
+- **Windows（x64）**：`Folio-<version>-windows-x64-setup.exe`（NSIS 安装向导）与 `Folio-<version>-windows-x64-portable.zip`（免安装便携版）
+- **Linux（x64）**：`Folio-<version>-linux-x64.deb`（Debian / Ubuntu）与 `Folio-<version>-linux-x64.AppImage`（通用镜像）
+
+发布新版本时，更新 `Cargo.toml` 中的 `version`，打上对应标签并推送即可：
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
 ### 安装到 macOS `/Applications`
 
 一键构建 Release 版 `Folio.app`（内置原生 macOS 图标与 `.epub` 文档关联）并安装到 `/Applications`：
