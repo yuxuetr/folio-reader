@@ -290,9 +290,21 @@ pub fn AnnotationPanel() -> Element {
                             Textarea {
                               size: TextareaSize::Sm,
                               value: "{editing_note}",
-                              placeholder: "写下你的批注…",
+                              placeholder: "写下你的批注…（⌘Enter 快捷保存）",
                               class: "min-h-16",
                               on_value_change: move |v| editing_note.set(v),
+                              onkeydown: {
+                                let id = ann_id.clone();
+                                move |evt: KeyboardEvent| {
+                                  let mod_key = evt.modifiers().meta() || evt.modifiers().ctrl();
+                                  if mod_key && evt.key().to_string() == "Enter" {
+                                    evt.prevent_default();
+                                    state.update_annotation_note(&id, editing_note.read().clone());
+                                    editing_id.set(None);
+                                    state.notify("批注已更新");
+                                  }
+                                }
+                              },
                             }
                             div { class: "flex items-center justify-end gap-1.5",
                               Button {

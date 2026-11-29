@@ -71,6 +71,9 @@ enum BridgeEvent {
   ScrollProgress {
     ratio: f64,
   },
+  Shortcut {
+    action: String,
+  },
 }
 
 #[derive(Serialize)]
@@ -196,6 +199,51 @@ pub fn ReaderPane() -> Element {
           BridgeEvent::ScrollProgress { ratio } => {
             state.record_scroll_ratio(ratio);
           }
+          BridgeEvent::Shortcut { action } => match action.as_str() {
+            "toggle_search" => state.command_open.set(!(state.command_open)()),
+            "open_epub" => state.open_file_picker(),
+            "prev_chapter" => {
+              let idx = (state.chapter_index)();
+              if idx > 0 {
+                pending_selection.set(None);
+                open_callout.set(None);
+                state.go_to_chapter(idx - 1, None);
+              }
+            }
+            "next_chapter" => {
+              let idx = (state.chapter_index)();
+              let total = state.book.read().chapters.len();
+              if idx + 1 < total {
+                pending_selection.set(None);
+                open_callout.set(None);
+                state.go_to_chapter(idx + 1, None);
+              }
+            }
+            "color_1" | "color_2" | "color_3" | "color_4" | "color_5" => {
+              let picked = match action.as_str() {
+                "color_1" => HighlightColor::Yellow,
+                "color_2" => HighlightColor::Green,
+                "color_3" => HighlightColor::Blue,
+                "color_4" => HighlightColor::Pink,
+                _ => HighlightColor::Purple,
+              };
+              state.default_color.set(picked);
+              state.notify(format!("已切换标注色：{}", picked.label_full()));
+            }
+            "font_inc" => state.adjust_font_size(1.0),
+            "font_dec" => state.adjust_font_size(-1.0),
+            "font_reset" => state.reset_font_size(),
+            "toggle_toc" => state.toggle_toc(),
+            "toggle_inspector" => state.toggle_inspector(),
+            "escape" => {
+              if (state.active_tool)() == ReaderToolMode::AreaBox {
+                state.active_tool.set(ReaderToolMode::Select);
+              }
+              pending_selection.set(None);
+              open_callout.set(None);
+            }
+            _ => {}
+          },
         }
       }
     });
@@ -710,13 +758,25 @@ pub fn ReaderPane() -> Element {
                 }
               }
 
-              // Note Callout editor
+              // Note Callout editor (Cmd/Ctrl+Enter saves immediately)
               Textarea {
                 size: TextareaSize::Sm,
-                placeholder: "输入你的批注与思考…",
+                placeholder: "输入你的批注与思考…（⌘Enter 快捷保存）",
                 value: "{note_draft}",
                 class: "min-h-20 resize-y",
                 on_value_change: move |val| note_draft.set(val),
+                onkeydown: {
+                  let id = ann.id.clone();
+                  move |evt: KeyboardEvent| {
+                    let mod_key = evt.modifiers().meta() || evt.modifiers().ctrl();
+                    if mod_key && evt.key().to_string() == "Enter" {
+                      evt.prevent_default();
+                      state.update_annotation_note(&id, note_draft.read().clone());
+                      open_callout.set(None);
+                      state.notify("批注已保存");
+                    }
+                  }
+                },
               }
 
               div { class: "flex items-center justify-between pt-1",

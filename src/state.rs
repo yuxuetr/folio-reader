@@ -42,6 +42,8 @@ pub struct ReaderState {
   pub default_style: Signal<TextAnnotationStyle>,
   pub prefs: Signal<ReaderPrefs>,
   pub selected_annotation_id: Signal<Option<String>>,
+  /// Holds the most recently deleted annotation `(original_index, annotation)` for Toast Undo.
+  pub last_deleted_annotation: Signal<Option<(usize, Annotation)>>,
   pub status_banner: Signal<Option<String>>,
   pub toast_seq: Signal<u64>,
   pub command_open: Signal<bool>,
@@ -75,6 +77,11 @@ impl ReaderState {
     let initial_scroll = loaded.last_scroll_ratio.clamp(0.0, 1.0);
     let initial_restore = (initial_scroll > 0.005).then_some(initial_scroll);
 
+    let initial_show_toc = initial_prefs.show_toc;
+    let initial_show_inspector = initial_prefs.show_inspector;
+    let initial_left_size = initial_prefs.left_panel_size.clamp(14.0, 34.0);
+    let initial_right_size = initial_prefs.right_panel_size.clamp(18.0, 40.0);
+
     let state = Self {
       book: use_signal(|| initial_book),
       is_loading_book: use_signal(|| false),
@@ -91,13 +98,14 @@ impl ReaderState {
       default_style: use_signal(|| TextAnnotationStyle::Highlight),
       prefs: use_signal(|| initial_prefs),
       selected_annotation_id: use_signal(|| None),
+      last_deleted_annotation: use_signal(|| None),
       status_banner: use_signal(|| None),
       toast_seq: use_signal(|| 0),
       command_open: use_signal(|| false),
-      show_toc: use_signal(|| true),
-      show_inspector: use_signal(|| true),
-      left_panel_size: use_signal(|| 20.0),
-      right_panel_size: use_signal(|| 25.0),
+      show_toc: use_signal(|| initial_show_toc),
+      show_inspector: use_signal(|| initial_show_inspector),
+      left_panel_size: use_signal(|| initial_left_size),
+      right_panel_size: use_signal(|| initial_right_size),
       shared_book: use_hook(|| CopyValue::new(shared_book)),
       store: use_hook(|| CopyValue::new(store)),
       prefs_store: use_hook(|| CopyValue::new(prefs_store)),
@@ -123,7 +131,57 @@ impl ReaderState {
 
   pub fn persist_prefs(self) {
     let snapshot = self.prefs.read().clone();
-    let _ = self.prefs_store.read().save(&snapshot);
+    if let Err(err) = self.prefs_store.read().save(&snapshot) {
+      self.notify(format!("保存偏好设置失败：{err}"));
+    }
+  }
+
+  pub fn open_file_picker(self) {
+    let mut dialog = rfd::FileDialog::new().add_filter("EPUB 电子书", &["epub", "EPUB"]);
+    if let Some(dir) = self.prefs.read().preferred_open_dir() {
+      dialog = dialog.set_directory(dir);
+    }
+    if let Some(path) = dialog.pick_file() {
+      self.open_book_from_path(&path);
+    }
+  }
+
+  pub fn toggle_toc(mut self) {
+    let next = !(self.show_toc)();
+    self.show_toc.set(next);
+    self.update_prefs(|p| p.show_toc = next);
+  }
+
+  pub fn toggle_inspector(mut self) {
+    let next = !(self.show_inspector)();
+    self.show_inspector.set(next);
+    self.update_prefs(|p| p.show_inspector = next);
+  }
+
+  pub fn commit_left_panel_size(mut self, size: f64) {
+    let clamped = size.clamp(14.0, 34.0);
+    self.left_panel_size.set(clamped);
+    self.update_prefs(|p| p.left_panel_size = clamped);
+  }
+
+  pub fn commit_right_panel_size(mut self, size: f64) {
+    let clamped = size.clamp(18.0, 40.0);
+    self.right_panel_size.set(clamped);
+    self.update_prefs(|p| p.right_panel_size = clamped);
+  }
+
+  pub fn adjust_font_size(self, delta: f64) {
+    let mut next_size = 18.0;
+    self.update_prefs(|p| {
+      p.font_size_px = (p.font_size_px + delta).clamp(14.0, 28.0);
+      next_size = p.font_size_px;
+    });
+    self.notify(format!("正文字号：{} px", next_size as i32));
+  }
+
+  pub fn reset_font_size(self) {
+    self.update_prefs(|p| p.font_size_px = 18.0);
+    self.notify("正文字号已恢复默认 (18 px)");
   }
 
   /// Opens an EPUB file or unpacked directory asynchronously on a blocking worker
@@ -198,6 +256,7 @@ impl ReaderState {
     self.scroll_to_annotation.set(None);
     self.scroll_to_match.set(None);
     self.selected_annotation_id.set(None);
+    self.last_deleted_annotation.set(None);
     self.annotations.set(loaded.annotations);
     self.notify("已加载电子书");
   }
@@ -277,12 +336,36 @@ impl ReaderState {
   }
 
   pub fn delete_annotation(mut self, id: &str) {
-    self.annotations.write().retain(|a| a.id != id);
-    if self.selected_annotation_id.read().as_deref() == Some(id) {
-      self.selected_annotation_id.set(None);
+    let removed = {
+      let mut list = self.annotations.write();
+      list
+        .iter()
+        .position(|a| a.id == id)
+        .map(|idx| (idx, list.remove(idx)))
+    };
+    if let Some((idx, ann)) = removed {
+      if self.selected_annotation_id.read().as_deref() == Some(id) {
+        self.selected_annotation_id.set(None);
+      }
+      self.last_deleted_annotation.set(Some((idx, ann)));
+      self.persist();
+      self.notify_with_duration("已删除标注", Duration::from_secs(4), true);
     }
-    self.persist();
-    self.notify("已删除标注");
+  }
+
+  pub fn undo_delete_annotation(mut self) {
+    let maybe_deleted = self.last_deleted_annotation.write().take();
+    if let Some((idx, ann)) = maybe_deleted {
+      let restored_id = ann.id.clone();
+      {
+        let mut list = self.annotations.write();
+        let insert_at = idx.min(list.len());
+        list.insert(insert_at, ann);
+      }
+      self.selected_annotation_id.set(Some(restored_id));
+      self.persist();
+      self.notify("已恢复标注");
+    }
   }
 
   pub fn jump_to_annotation(mut self, id: &str) {
@@ -324,17 +407,29 @@ impl ReaderState {
       last_scroll_ratio: (self.scroll_ratio)(),
       annotations: self.annotations.read().clone(),
     };
-    let _ = self.store.read().save(&payload);
+    if let Err(err) = self.store.read().save(&payload) {
+      self.notify(format!("保存标注失败：{err}"));
+    }
   }
 
-  pub fn notify(mut self, msg: impl Into<String>) {
+  pub fn notify(self, msg: impl Into<String>) {
+    self.notify_with_duration(msg, Duration::from_secs(3), false);
+  }
+
+  fn notify_with_duration(mut self, msg: impl Into<String>, duration: Duration, keep_undo: bool) {
+    if !keep_undo {
+      self.last_deleted_annotation.set(None);
+    }
     let next_seq = (self.toast_seq)().wrapping_add(1);
     self.toast_seq.set(next_seq);
     self.status_banner.set(Some(msg.into()));
     spawn(async move {
-      tokio::time::sleep(Duration::from_secs(3)).await;
+      tokio::time::sleep(duration).await;
       if (self.toast_seq)() == next_seq {
         self.status_banner.set(None);
+        if keep_undo {
+          self.last_deleted_annotation.set(None);
+        }
       }
     });
   }

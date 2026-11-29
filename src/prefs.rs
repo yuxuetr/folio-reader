@@ -164,6 +164,10 @@ pub struct ReaderPrefs {
   pub last_open_dir: Option<String>,
   pub last_book_path: Option<String>,
   pub recent_books: Vec<RecentBook>,
+  pub show_toc: bool,
+  pub show_inspector: bool,
+  pub left_panel_size: f64,
+  pub right_panel_size: f64,
 }
 
 impl Default for ReaderPrefs {
@@ -186,6 +190,10 @@ impl Default for ReaderPrefs {
       last_open_dir: None,
       last_book_path: None,
       recent_books: Vec::new(),
+      show_toc: true,
+      show_inspector: true,
+      left_panel_size: 20.0,
+      right_panel_size: 25.0,
     }
   }
 }
@@ -238,15 +246,23 @@ impl ReaderPrefs {
     self.recent_books.truncate(10);
   }
 
-  /// Resets typography & render preferences while keeping directory & recent history.
+  /// Resets typography & render preferences while keeping directory, recent history, and panel layout.
   pub fn reset_typography(&mut self) {
     let saved_dir = self.last_open_dir.clone();
     let saved_last = self.last_book_path.clone();
     let saved_recent = self.recent_books.clone();
+    let saved_toc = self.show_toc;
+    let saved_inspector = self.show_inspector;
+    let saved_left = self.left_panel_size;
+    let saved_right = self.right_panel_size;
     *self = Self {
       last_open_dir: saved_dir,
       last_book_path: saved_last,
       recent_books: saved_recent,
+      show_toc: saved_toc,
+      show_inspector: saved_inspector,
+      left_panel_size: saved_left,
+      right_panel_size: saved_right,
       ..Self::default()
     };
   }

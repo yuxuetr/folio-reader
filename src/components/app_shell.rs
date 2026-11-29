@@ -30,7 +30,7 @@ use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::utils::UiDensity;
 use crate::epub::split_highlight_parts;
-use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
+use crate::state::{ReaderToolMode, use_reader_state};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchScope {
@@ -40,16 +40,6 @@ enum SearchScope {
 }
 
 const FOLIO_LOGO: Asset = asset!("/assets/logo.svg");
-
-fn open_epub_dialog(state: ReaderState) {
-  let mut dialog = rfd::FileDialog::new().add_filter("EPUB 电子书", &["epub", "EPUB"]);
-  if let Some(dir) = state.prefs.read().preferred_open_dir() {
-    dialog = dialog.set_directory(dir);
-  }
-  if let Some(path) = dialog.pick_file() {
-    state.open_book_from_path(&path);
-  }
-}
 
 #[component]
 pub fn AppShell() -> Element {
@@ -106,48 +96,12 @@ pub fn AppShell() -> Element {
   let visible_content_count = if show_content_section { content_hits.len() } else { 0 };
 
   let status_msg = state.status_banner.read().clone();
+  let can_undo_delete = state.last_deleted_annotation.read().is_some();
 
   rsx! {
     DensityProvider { density: UiDensity::Compact,
       div {
         class: "flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground {theme_class}",
-        onkeydown: move |evt: KeyboardEvent| {
-          let key_str = evt.key().to_string();
-          let mod_key = evt.modifiers().meta() || evt.modifiers().ctrl();
-          if mod_key && key_str.eq_ignore_ascii_case("k") {
-            evt.prevent_default();
-            state.command_open.set(!(state.command_open)());
-          } else if mod_key && key_str.eq_ignore_ascii_case("o") {
-            evt.prevent_default();
-            open_epub_dialog(state);
-          } else if mod_key && key_str == "[" {
-            evt.prevent_default();
-            let idx = (state.chapter_index)();
-            if idx > 0 {
-              state.go_to_chapter(idx - 1, None);
-            }
-          } else if mod_key && key_str == "]" {
-            evt.prevent_default();
-            let idx = (state.chapter_index)();
-            let total = state.book.read().chapters.len();
-            if idx + 1 < total {
-              state.go_to_chapter(idx + 1, None);
-            }
-          } else if mod_key && matches!(key_str.as_str(), "1" | "2" | "3" | "4" | "5") {
-            evt.prevent_default();
-            let picked = match key_str.as_str() {
-              "1" => HighlightColor::Yellow,
-              "2" => HighlightColor::Green,
-              "3" => HighlightColor::Blue,
-              "4" => HighlightColor::Pink,
-              _ => HighlightColor::Purple,
-            };
-            state.default_color.set(picked);
-            state.notify(format!("已切换标注色：{}", picked.label_full()));
-          } else if key_str == "Escape" && (state.active_tool)() == ReaderToolMode::AreaBox {
-            state.active_tool.set(ReaderToolMode::Select);
-          }
-        },
 
         // Top macOS-style Workstation Navbar
         Navbar { class: "h-12 min-h-12 shrink-0 px-3 gap-2",
@@ -166,13 +120,13 @@ pub fn AppShell() -> Element {
             Button {
               size: ButtonSize::Xs,
               variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
-              onclick: move |_| state.show_toc.set(!show_toc),
+              onclick: move |_| state.toggle_toc(),
               "目录"
             }
             Button {
               size: ButtonSize::Xs,
               variant: ButtonVariant::Outline,
-              onclick: move |_| open_epub_dialog(state),
+              onclick: move |_| state.open_file_picker(),
               "打开 EPUB"
             }
             Dropdown {
@@ -298,7 +252,7 @@ pub fn AppShell() -> Element {
           Button {
             size: ButtonSize::Xs,
             variant: if show_inspector { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
-            onclick: move |_| state.show_inspector.set(!show_inspector),
+            onclick: move |_| state.toggle_inspector(),
             "批注栏"
           }
         }
@@ -329,7 +283,7 @@ pub fn AppShell() -> Element {
                 state.left_panel_size.set(next_left.size);
               },
               on_resize_commit: move |committed: f64| {
-                state.left_panel_size.set(committed);
+                state.commit_left_panel_size(committed);
               },
             }
           }
@@ -356,7 +310,9 @@ pub fn AppShell() -> Element {
                 );
                 state.right_panel_size.set(next_right.size);
               },
-              on_resize_commit: move |_| {},
+              on_resize_commit: move |_| {
+                state.commit_right_panel_size((state.right_panel_size)());
+              },
             }
           }
           ResizablePanel {
@@ -368,14 +324,25 @@ pub fn AppShell() -> Element {
           }
         }
 
-        // Subtle floating status notification
+        // Subtle floating status notification (with Undo button for recent annotation deletion)
         if let Some(msg) = status_msg {
           div { class: "fixed bottom-4 right-5 z-50 flex items-center gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md",
             span { "{msg}" }
+            if can_undo_delete {
+              Button {
+                size: ButtonSize::Xs,
+                variant: ButtonVariant::Secondary,
+                onclick: move |_| state.undo_delete_annotation(),
+                "撤销"
+              }
+            }
             Button {
               size: ButtonSize::Xs,
               variant: ButtonVariant::Ghost,
-              onclick: move |_| state.status_banner.set(None),
+              onclick: move |_| {
+                state.status_banner.set(None);
+                state.last_deleted_annotation.set(None);
+              },
               "×"
             }
           }

@@ -520,6 +520,56 @@
 
     window.addEventListener("resize", () => renderAreaBoxes());
 
+    // Reliable window-level keyboard shortcuts (skipping editable inputs except Cmd+K / Cmd+O).
+    window.addEventListener("keydown", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
+      );
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key;
+
+      if (mod && key.toLowerCase() === "k") {
+        event.preventDefault();
+        emit({ kind: "shortcut", action: "toggle_search" });
+        return;
+      }
+      if (mod && key.toLowerCase() === "o") {
+        event.preventDefault();
+        emit({ kind: "shortcut", action: "open_epub" });
+        return;
+      }
+      if (key === "Escape" && !inEditable) {
+        emit({ kind: "shortcut", action: "escape" });
+        return;
+      }
+      if (inEditable || !mod) return;
+
+      let action = null;
+      if (key === "[") action = "prev_chapter";
+      else if (key === "]") action = "next_chapter";
+      else if (key === "1") action = "color_1";
+      else if (key === "2") action = "color_2";
+      else if (key === "3") action = "color_3";
+      else if (key === "4") action = "color_4";
+      else if (key === "5") action = "color_5";
+      else if (key === "=" || key === "+") action = "font_inc";
+      else if (key === "-") action = "font_dec";
+      else if (key === "0") action = "font_reset";
+      else if (key === "\\" || key === "|") {
+        action = event.shiftKey ? "toggle_inspector" : "toggle_toc";
+      }
+
+      if (action) {
+        event.preventDefault();
+        emit({ kind: "shortcut", action });
+      }
+    });
+
     // Throttled in-chapter scroll progress reporter so reopening a book resumes the exact spot.
     document.addEventListener(
       "scroll",
