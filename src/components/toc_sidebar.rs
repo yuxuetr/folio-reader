@@ -105,10 +105,10 @@ pub fn TocSidebar() -> Element {
             on_expanded_change: move |next: Vec<String>| expanded_ids.set(next),
             selected: Some(active_toc_id),
             on_selected_change: move |selected_id: String| {
-              if let Some((href, frag)) = toc_targets.get(&selected_id) {
-                if let Some(idx) = state.book.read().chapter_index_by_href(href) {
-                  state.go_to_chapter(idx, frag.clone());
-                }
+              if let Some((href, frag)) = toc_targets.get(&selected_id)
+                && let Some(idx) = state.book.read().chapter_index_by_href(href)
+              {
+                state.go_to_chapter(idx, frag.clone());
               }
             },
             for item in toc.iter() {

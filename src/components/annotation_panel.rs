@@ -36,10 +36,10 @@ pub fn AnnotationPanel() -> Element {
     .iter()
     .rev()
     .filter(|ann| {
-      if let Some(c) = active_color {
-        if ann.color != c {
-          return false;
-        }
+      if let Some(c) = active_color
+        && ann.color != c
+      {
+        return false;
       }
       if !active_kind.is_empty() {
         let matched = match active_kind.as_str() {

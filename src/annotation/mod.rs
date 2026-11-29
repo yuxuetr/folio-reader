@@ -102,6 +102,7 @@ pub struct Annotation {
 }
 
 impl Annotation {
+  #[allow(clippy::too_many_arguments)]
   pub fn new_text(
     book_id: String,
     chapter_href: String,
@@ -136,6 +137,7 @@ impl Annotation {
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub fn new_area_box(
     book_id: String,
     chapter_href: String,

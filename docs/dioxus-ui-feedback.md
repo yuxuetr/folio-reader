@@ -28,3 +28,10 @@ Tracks concrete defects and ergonomics gaps discovered while building `epub-read
 - **Problem**: Running `dxui init` in a freshly created source-copy app (whose `Cargo.toml` does NOT declare `dioxus-shadcn`) still invokes `cargo metadata` without `--offline` or a pre-check on `Cargo.toml`. When offline or before `Cargo.lock` exists / crates are unpacked, `dxui init` fails with a crates.io network error and aborts initialization. It also fails if `Cargo.toml` exists before `src/main.rs` is created.
 - **Proposed Fix**: Inspect `Cargo.toml` for a `dioxus-shadcn` dependency (or try `cargo metadata --offline --no-deps` first) before attempting full `cargo metadata` resolution, and fall back gracefully to source-copy mode when `dioxus-shadcn` is not a dependency.
 
+### `FB-reader-05` — Rust 1.100 Edition 2024 `clippy::collapsible_if` in generated UI templates
+- **Status**: Observed during Task 7 Clippy verification
+- **Upstream files**: `crates/dioxus-shadcn-cli/templates/{dialog_labels,slider,resizable}.rs`
+- **Problem**: Under Rust 1.100 (`edition = "2024"`), `cargo clippy -- -D warnings` flags nested `if let` blocks inside copied `dxui` templates (`dialog_labels.rs`, `slider.rs`, `resizable.rs`) as `clippy::collapsible_if`.
+- **Proposed Fix**: Collapse nested `if` / `if let` chains (or allow `clippy::collapsible_if` in `src/components/ui/mod.rs` header alongside `dead_code, unused_imports`) so source-copy consumers can keep `-D warnings` enabled in CI.
+
+

@@ -64,11 +64,9 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
             identifier = id.trim().to_string();
           }
         }
-        "meta" => {
-          if child.attribute("name") == Some("cover") {
-            if let Some(content) = child.attribute("content") {
-              meta_cover_id = Some(content.trim().to_string());
-            }
+        "meta" if child.attribute("name") == Some("cover") => {
+          if let Some(content) = child.attribute("content") {
+            meta_cover_id = Some(content.trim().to_string());
           }
         }
         _ => {}
@@ -115,23 +113,21 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
     }
   }
 
-  if cover_href.is_none() {
-    if let Some(cover_id) = meta_cover_id {
-      if let Some(item) = manifest.get(&cover_id) {
-        cover_href = Some(item.href.clone());
-      }
-    }
+  if cover_href.is_none()
+    && let Some(cover_id) = meta_cover_id
+    && let Some(item) = manifest.get(&cover_id)
+  {
+    cover_href = Some(item.href.clone());
   }
 
   let spine_node = find_child_by_local_name(opf_doc.root_element(), "spine")
     .ok_or_else(|| EpubError::InvalidStructure("OPF is missing <spine>".to_string()))?;
 
-  if ncx_href.is_none() {
-    if let Some(toc_id) = spine_node.attribute("toc") {
-      if let Some(item) = manifest.get(toc_id) {
-        ncx_href = Some(item.href.clone());
-      }
-    }
+  if ncx_href.is_none()
+    && let Some(toc_id) = spine_node.attribute("toc")
+    && let Some(item) = manifest.get(toc_id)
+  {
+    ncx_href = Some(item.href.clone());
   }
 
   let mut spine_items: Vec<ManifestItem> = Vec::new();
@@ -155,17 +151,16 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
 
   // Parse TOC: prefer EPUB 3 nav.xhtml, fall back to EPUB 2 toc.ncx.
   let mut toc = Vec::new();
-  if let Some(ref href) = nav_href {
-    if let Ok(nav_xml) = read_zip_string(&mut archive, href) {
-      toc = parse_epub3_nav(&nav_xml, href);
-    }
+  if let Some(ref href) = nav_href
+    && let Ok(nav_xml) = read_zip_string(&mut archive, href)
+  {
+    toc = parse_epub3_nav(&nav_xml, href);
   }
-  if toc.is_empty() {
-    if let Some(ref href) = ncx_href {
-      if let Ok(ncx_xml) = read_zip_string(&mut archive, href) {
-        toc = parse_epub2_ncx(&ncx_xml, href);
-      }
-    }
+  if toc.is_empty()
+    && let Some(ref href) = ncx_href
+    && let Ok(ncx_xml) = read_zip_string(&mut archive, href)
+  {
+    toc = parse_epub2_ncx(&ncx_xml, href);
   }
 
   // Build href -> TOC label lookup so chapters get clean titles.
@@ -259,10 +254,11 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
 fn parse_container_rootfile(container_xml: &str) -> Result<String, EpubError> {
   let doc = Document::parse(container_xml)?;
   for node in doc.descendants() {
-    if node.is_element() && node.tag_name().name() == "rootfile" {
-      if let Some(full_path) = node.attribute("full-path") {
-        return Ok(normalize_archive_path(full_path));
-      }
+    if node.is_element()
+      && node.tag_name().name() == "rootfile"
+      && let Some(full_path) = node.attribute("full-path")
+    {
+      return Ok(normalize_archive_path(full_path));
     }
   }
   Err(EpubError::InvalidStructure(
