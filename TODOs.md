@@ -28,4 +28,4 @@
 - [x] **Task 12** *(DONE)*: Rebrand crate/app to `folio-reader` (Folio), add MIT `LICENSE`, data-dir fallback migration, and Apple Books directory-packaged `.epub` support (`src/epub/parser.rs`)
 - [x] **Task 13** *(DONE)*: Add Recent Books `Dropdown` + startup auto-resume, desktop shortcuts (`⌘O`/`⌘1-5`/`⌘[`/`⌘]`), 3s auto-dismiss toast, and one-click Markdown quote copy
 - [x] **Task 14** *(DONE)*: Write polished bilingual `README.md` & `README.zh-CN.md` (with Mermaid architecture diagram & shortcuts), rebuild Tailwind v4 CSS, and run full test + desktop bundle verification
-- [ ] **Task 15**: Merge `feat/epub-reader-mvp` to `main`, create public GitHub repo `folio-reader`, push code, and configure About description & topics
+- [x] **Task 15** *(DONE)*: Merge `feat/epub-reader-mvp` to `main`, create public GitHub repo `folio-reader`, push code, and configure About description & topics
