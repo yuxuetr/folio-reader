@@ -4,7 +4,7 @@
 
 - [x] **Task 1** *(DONE)*: Scaffold Dioxus 0.7 Desktop project, `dxui` source-copy components, and Tailwind v4 stylesheet wiring (`Cargo.toml`, `Dioxus.toml`, `assets/dioxus-shadcn.css`, `src/components/ui/`)
 - [x] **Task 2** *(DONE)*: Implement EPUB 2/3 parser, XHTML sanitizer, relative resource/link rewriter, and built-in bilingual demo EPUB with unit tests (`src/epub/`)
-- [ ] **Task 3**: Implement annotation data model, Mac Preview 5-color palette, atomic JSON store, and Markdown exporter with unit tests (`src/annotation/`)
+- [x] **Task 3** *(DONE)*: Implement annotation data model, Mac Preview 5-color palette, atomic JSON store, and Markdown exporter with unit tests (`src/annotation/`)
 
 ## Phase 2: `dioxus-ui` Bidirectional Enhancements & Reader Core
 

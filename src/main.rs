@@ -1,3 +1,4 @@
+mod annotation;
 mod components;
 mod epub;
 
