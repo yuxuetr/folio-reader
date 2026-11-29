@@ -1,0 +1,510 @@
+//! EPUB 2 & EPUB 3 archive parser (ZIP -> container.xml -> OPF -> nav.xhtml / toc.ncx).
+
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+
+use roxmltree::{Document, Node};
+use zip::ZipArchive;
+
+use super::sanitize::{normalize_archive_path, prepare_chapter_html, resolve_archive_href};
+use super::{BookMetadata, EpubBook, EpubError, ResourceData, SpineChapter, TocItem};
+
+#[derive(Debug, Clone)]
+struct ManifestItem {
+  href: String,
+  media_type: String,
+  properties: String,
+}
+
+/// Asset URL prefix served by the Dioxus Desktop custom asset handler.
+pub const EPUB_ASSET_PREFIX: &str = "/epub-res";
+
+/// Parses an EPUB 2/3 archive from raw ZIP bytes.
+pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
+  let cursor = Cursor::new(bytes);
+  let mut archive = ZipArchive::new(cursor)?;
+
+  let container_xml = read_zip_string(&mut archive, "META-INF/container.xml")?;
+  let opf_path = parse_container_rootfile(&container_xml)?;
+  let opf_xml = read_zip_string(&mut archive, &opf_path)?;
+  let opf_doc = Document::parse(&opf_xml)?;
+
+  let mut title = String::new();
+  let mut authors = Vec::new();
+  let mut language = String::from("en");
+  let mut identifier = String::new();
+  let mut meta_cover_id: Option<String> = None;
+
+  if let Some(meta_node) = find_child_by_local_name(opf_doc.root_element(), "metadata") {
+    for child in meta_node.children().filter(|n| n.is_element()) {
+      match child.tag_name().name() {
+        "title" if title.is_empty() => {
+          if let Some(t) = child.text() {
+            title = t.trim().to_string();
+          }
+        }
+        "creator" => {
+          if let Some(a) = child.text() {
+            let trimmed = a.trim();
+            if !trimmed.is_empty() {
+              authors.push(trimmed.to_string());
+            }
+          }
+        }
+        "language" => {
+          if let Some(l) = child.text() {
+            let trimmed = l.trim();
+            if !trimmed.is_empty() {
+              language = trimmed.to_string();
+            }
+          }
+        }
+        "identifier" if identifier.is_empty() => {
+          if let Some(id) = child.text() {
+            identifier = id.trim().to_string();
+          }
+        }
+        "meta" => {
+          if child.attribute("name") == Some("cover") {
+            if let Some(content) = child.attribute("content") {
+              meta_cover_id = Some(content.trim().to_string());
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  let mut manifest: HashMap<String, ManifestItem> = HashMap::new();
+  let mut nav_href: Option<String> = None;
+  let mut ncx_href: Option<String> = None;
+  let mut cover_href: Option<String> = None;
+
+  if let Some(manifest_node) = find_child_by_local_name(opf_doc.root_element(), "manifest") {
+    for item in manifest_node.children().filter(|n| n.is_element() && n.tag_name().name() == "item")
+    {
+      let Some(id) = item.attribute("id") else {
+        continue;
+      };
+      let Some(raw_href) = item.attribute("href") else {
+        continue;
+      };
+      let media_type = item.attribute("media-type").unwrap_or("").to_string();
+      let properties = item.attribute("properties").unwrap_or("").to_string();
+      let (resolved_href, _) = resolve_archive_href(&opf_path, raw_href);
+
+      if properties.split_whitespace().any(|p| p == "nav") {
+        nav_href = Some(resolved_href.clone());
+      }
+      if media_type == "application/x-dtbncx+xml" {
+        ncx_href = Some(resolved_href.clone());
+      }
+      if properties.split_whitespace().any(|p| p == "cover-image") {
+        cover_href = Some(resolved_href.clone());
+      }
+
+      manifest.insert(
+        id.to_string(),
+        ManifestItem {
+          href: resolved_href,
+          media_type,
+          properties,
+        },
+      );
+    }
+  }
+
+  if cover_href.is_none() {
+    if let Some(cover_id) = meta_cover_id {
+      if let Some(item) = manifest.get(&cover_id) {
+        cover_href = Some(item.href.clone());
+      }
+    }
+  }
+
+  let spine_node = find_child_by_local_name(opf_doc.root_element(), "spine")
+    .ok_or_else(|| EpubError::InvalidStructure("OPF is missing <spine>".to_string()))?;
+
+  if ncx_href.is_none() {
+    if let Some(toc_id) = spine_node.attribute("toc") {
+      if let Some(item) = manifest.get(toc_id) {
+        ncx_href = Some(item.href.clone());
+      }
+    }
+  }
+
+  let mut spine_items: Vec<ManifestItem> = Vec::new();
+  for itemref in spine_node
+    .children()
+    .filter(|n| n.is_element() && n.tag_name().name() == "itemref")
+  {
+    let Some(idref) = itemref.attribute("idref") else {
+      continue;
+    };
+    if let Some(item) = manifest.get(idref) {
+      spine_items.push(item.clone());
+    }
+  }
+
+  if spine_items.is_empty() {
+    return Err(EpubError::InvalidStructure(
+      "OPF <spine> contains no readable chapters".to_string(),
+    ));
+  }
+
+  // Parse TOC: prefer EPUB 3 nav.xhtml, fall back to EPUB 2 toc.ncx.
+  let mut toc = Vec::new();
+  if let Some(ref href) = nav_href {
+    if let Ok(nav_xml) = read_zip_string(&mut archive, href) {
+      toc = parse_epub3_nav(&nav_xml, href);
+    }
+  }
+  if toc.is_empty() {
+    if let Some(ref href) = ncx_href {
+      if let Ok(ncx_xml) = read_zip_string(&mut archive, href) {
+        toc = parse_epub2_ncx(&ncx_xml, href);
+      }
+    }
+  }
+
+  // Build href -> TOC label lookup so chapters get clean titles.
+  let mut toc_labels: HashMap<String, String> = HashMap::new();
+  collect_toc_labels(&toc, &mut toc_labels);
+
+  // Load spine chapters.
+  let mut chapters = Vec::with_capacity(spine_items.len());
+  for (index, item) in spine_items.iter().enumerate() {
+    let raw_html = read_zip_string(&mut archive, &item.href)?;
+    let prepared = prepare_chapter_html(&raw_html, &item.href, EPUB_ASSET_PREFIX);
+    let chapter_title = toc_labels
+      .get(&item.href)
+      .cloned()
+      .or(prepared.heading_title)
+      .unwrap_or_else(|| format!("Chapter {}", index + 1));
+
+    chapters.push(SpineChapter {
+      index,
+      href: item.href.clone(),
+      title: chapter_title,
+      raw_html,
+      sanitized_html: prepared.html,
+      plain_text: prepared.plain_text,
+    });
+  }
+
+  // If neither nav.xhtml nor toc.ncx yielded items, synthesize TOC from spine.
+  if toc.is_empty() {
+    toc = chapters
+      .iter()
+      .map(|ch| TocItem {
+        id: format!("toc-spine-{}", ch.index),
+        label: ch.title.clone(),
+        href: ch.href.clone(),
+        fragment: None,
+        children: Vec::new(),
+      })
+      .collect();
+  }
+
+  // Load non-HTML resources (images, SVG, fonts, CSS) into memory for instant serving.
+  let mut resources: HashMap<String, ResourceData> = HashMap::new();
+  for item in manifest.values() {
+    if item.media_type == "application/xhtml+xml"
+      || item.media_type == "text/html"
+      || item.media_type == "application/x-dtbncx+xml"
+    {
+      continue;
+    }
+    if let Ok(data) = read_zip_bytes(&mut archive, &item.href) {
+      let mime = if item.media_type.is_empty() {
+        guess_mime_from_path(&item.href).to_string()
+      } else {
+        item.media_type.clone()
+      };
+      resources.insert(
+        item.href.clone(),
+        ResourceData {
+          mime_type: mime,
+          bytes: data,
+        },
+      );
+    }
+  }
+
+  if title.is_empty() {
+    title = chapters
+      .first()
+      .map(|c| c.title.clone())
+      .unwrap_or_else(|| "Untitled Book".to_string());
+  }
+
+  let book_id = compute_book_fingerprint(&identifier, &title, chapters.len(), bytes.len());
+  let _ = manifest.values().map(|m| &m.properties);
+
+  Ok(EpubBook {
+    metadata: BookMetadata {
+      id: book_id,
+      title,
+      authors,
+      language,
+      cover_href,
+    },
+    toc,
+    chapters,
+    resources,
+  })
+}
+
+fn parse_container_rootfile(container_xml: &str) -> Result<String, EpubError> {
+  let doc = Document::parse(container_xml)?;
+  for node in doc.descendants() {
+    if node.is_element() && node.tag_name().name() == "rootfile" {
+      if let Some(full_path) = node.attribute("full-path") {
+        return Ok(normalize_archive_path(full_path));
+      }
+    }
+  }
+  Err(EpubError::InvalidStructure(
+    "META-INF/container.xml is missing rootfile full-path".to_string(),
+  ))
+}
+
+fn parse_epub3_nav(nav_xml: &str, nav_href: &str) -> Vec<TocItem> {
+  let Ok(doc) = Document::parse(nav_xml) else {
+    return Vec::new();
+  };
+
+  let toc_nav = doc
+    .descendants()
+    .find(|n| {
+      n.is_element()
+        && n.tag_name().name() == "nav"
+        && n
+          .attributes()
+          .any(|a| a.name() == "type" && a.value().split_whitespace().any(|v| v == "toc"))
+    })
+    .or_else(|| {
+      doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "nav")
+    });
+
+  let Some(nav) = toc_nav else {
+    return Vec::new();
+  };
+  let Some(ol) = find_child_by_local_name(nav, "ol") else {
+    return Vec::new();
+  };
+
+  let mut counter = 0usize;
+  parse_nav_ol(ol, nav_href, &mut counter)
+}
+
+fn parse_nav_ol(ol: Node<'_, '_>, nav_href: &str, counter: &mut usize) -> Vec<TocItem> {
+  let mut items = Vec::new();
+  for li in ol
+    .children()
+    .filter(|n| n.is_element() && n.tag_name().name() == "li")
+  {
+    let anchor = find_child_by_local_name(li, "a");
+    let span = find_child_by_local_name(li, "span");
+    let label = anchor
+      .or(span)
+      .map(collect_element_text)
+      .unwrap_or_default()
+      .trim()
+      .to_string();
+
+    let (href, fragment) = anchor
+      .and_then(|a| a.attribute("href"))
+      .map(|raw| resolve_archive_href(nav_href, raw))
+      .unwrap_or_else(|| (String::new(), None));
+
+    let children = find_child_by_local_name(li, "ol")
+      .map(|child_ol| parse_nav_ol(child_ol, nav_href, counter))
+      .unwrap_or_default();
+
+    if label.is_empty() && children.is_empty() {
+      continue;
+    }
+
+    let id = format!("toc-nav-{counter}");
+    *counter += 1;
+
+    // If a parent grouping `<span>` has no href, inherit its first child's href.
+    let resolved_href = if href.is_empty() {
+      children.first().map(|c| c.href.clone()).unwrap_or_default()
+    } else {
+      href
+    };
+
+    items.push(TocItem {
+      id,
+      label,
+      href: resolved_href,
+      fragment,
+      children,
+    });
+  }
+  items
+}
+
+fn parse_epub2_ncx(ncx_xml: &str, ncx_href: &str) -> Vec<TocItem> {
+  let Ok(doc) = Document::parse(ncx_xml) else {
+    return Vec::new();
+  };
+  let Some(nav_map) = doc
+    .descendants()
+    .find(|n| n.is_element() && n.tag_name().name() == "navMap")
+  else {
+    return Vec::new();
+  };
+
+  let mut counter = 0usize;
+  parse_ncx_points(nav_map, ncx_href, &mut counter)
+}
+
+fn parse_ncx_points(parent: Node<'_, '_>, ncx_href: &str, counter: &mut usize) -> Vec<TocItem> {
+  let mut items = Vec::new();
+  for point in parent
+    .children()
+    .filter(|n| n.is_element() && n.tag_name().name() == "navPoint")
+  {
+    let label = find_child_by_local_name(point, "navLabel")
+      .and_then(|nl| find_child_by_local_name(nl, "text"))
+      .map(collect_element_text)
+      .unwrap_or_default()
+      .trim()
+      .to_string();
+
+    let (href, fragment) = find_child_by_local_name(point, "content")
+      .and_then(|c| c.attribute("src"))
+      .map(|raw| resolve_archive_href(ncx_href, raw))
+      .unwrap_or_else(|| (String::new(), None));
+
+    let children = parse_ncx_points(point, ncx_href, counter);
+    if label.is_empty() && children.is_empty() {
+      continue;
+    }
+
+    let id = format!("toc-ncx-{counter}");
+    *counter += 1;
+
+    items.push(TocItem {
+      id,
+      label,
+      href,
+      fragment,
+      children,
+    });
+  }
+  items
+}
+
+fn find_child_by_local_name<'a, 'input>(
+  node: Node<'a, 'input>,
+  local_name: &str,
+) -> Option<Node<'a, 'input>> {
+  node
+    .children()
+    .find(|child| child.is_element() && child.tag_name().name() == local_name)
+}
+
+fn collect_element_text(node: Node<'_, '_>) -> String {
+  let mut out = String::new();
+  for desc in node.descendants().filter(|n| n.is_text()) {
+    if let Some(text) = desc.text() {
+      out.push_str(text);
+    }
+  }
+  out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collect_toc_labels(items: &[TocItem], map: &mut HashMap<String, String>) {
+  for item in items {
+    if !item.href.is_empty() && !item.label.is_empty() {
+      map.entry(item.href.clone()).or_insert_with(|| item.label.clone());
+    }
+    collect_toc_labels(&item.children, map);
+  }
+}
+
+fn read_zip_string(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<String, EpubError> {
+  let bytes = read_zip_bytes(archive, path)?;
+  let text = String::from_utf8(bytes)
+    .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+  Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn read_zip_bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<Vec<u8>, EpubError> {
+  let normalized = normalize_archive_path(path);
+  let target_name = if archive.index_for_name(&normalized).is_some() {
+    normalized.clone()
+  } else {
+    let target_lower = normalized.to_ascii_lowercase();
+    (0..archive.len())
+      .filter_map(|idx| archive.name_for_index(idx).map(str::to_string))
+      .find(|name| normalize_archive_path(name).to_ascii_lowercase() == target_lower)
+      .ok_or_else(|| EpubError::ChapterNotFound(normalized.clone()))?
+  };
+
+  let mut entry = archive
+    .by_name(&target_name)
+    .map_err(|_| EpubError::ChapterNotFound(normalized))?;
+
+  let mut buf = Vec::with_capacity(entry.size() as usize);
+  entry.read_to_end(&mut buf)?;
+  Ok(buf)
+}
+
+fn compute_book_fingerprint(
+  identifier: &str,
+  title: &str,
+  chapter_count: usize,
+  archive_len: usize,
+) -> String {
+  // Deterministic 64-bit FNV-1a hash so annotation files stay stable across restarts.
+  let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+  let prime: u64 = 0x0100_0000_01b3;
+  let feed = |h: &mut u64, data: &[u8]| {
+    for &b in data {
+      *h ^= u64::from(b);
+      *h = h.wrapping_mul(prime);
+    }
+  };
+  feed(&mut hash, identifier.as_bytes());
+  feed(&mut hash, b"|");
+  feed(&mut hash, title.as_bytes());
+  feed(&mut hash, b"|");
+  feed(&mut hash, &chapter_count.to_le_bytes());
+  feed(&mut hash, &archive_len.to_le_bytes());
+  format!("book-{hash:016x}")
+}
+
+fn guess_mime_from_path(path: &str) -> &'static str {
+  let lower = path.to_ascii_lowercase();
+  if lower.ends_with(".png") {
+    "image/png"
+  } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if lower.ends_with(".gif") {
+    "image/gif"
+  } else if lower.ends_with(".webp") {
+    "image/webp"
+  } else if lower.ends_with(".svg") {
+    "image/svg+xml"
+  } else if lower.ends_with(".css") {
+    "text/css"
+  } else if lower.ends_with(".woff2") {
+    "font/woff2"
+  } else if lower.ends_with(".woff") {
+    "font/woff"
+  } else if lower.ends_with(".ttf") {
+    "font/ttf"
+  } else if lower.ends_with(".otf") {
+    "font/otf"
+  } else {
+    "application/octet-stream"
+  }
+}

@@ -1,4 +1,5 @@
 mod components;
+mod epub;
 
 use dioxus::prelude::*;
 
