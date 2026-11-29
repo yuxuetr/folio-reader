@@ -14,3 +14,6 @@ publisher = "yuxuetr"
 category = "Reference"
 short_description = "A cross-platform Rust EPUB reader with Mac Preview 5-color annotations"
 icon = ["assets/icon.icns", "assets/icon.ico", "assets/icon.png"]
+
+[bundle.windows.webview_install_mode.DownloadBootstrapper]
+silent = true
