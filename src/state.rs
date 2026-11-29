@@ -8,8 +8,117 @@ use dioxus::prelude::*;
 
 use crate::annotation::store::{AnnotationStore, BookAnnotationFile};
 use crate::annotation::{Annotation, HighlightColor, TextAnnotationStyle};
-use crate::epub::EpubBook;
-use crate::prefs::{PrefsStore, ReaderPrefs};
+use crate::epub::{BookMetadata, EpubBook, SearchHit, TocItem};
+use crate::pdf::{PdfDoc, parse_pdf_page_href, pdf_page_href};
+use crate::prefs::{PdfZoomMode, PrefsStore, ReaderPrefs};
+
+/// Unified open document: either a reflowable EPUB book or a fixed-layout PDF file.
+#[derive(Debug, Clone)]
+pub enum BookDocument {
+  Epub(Arc<EpubBook>),
+  Pdf(Arc<PdfDoc>),
+}
+
+impl BookDocument {
+  pub fn from_path(path: &Path) -> Result<Self, String> {
+    let is_pdf = path
+      .extension()
+      .and_then(|e| e.to_str())
+      .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if is_pdf {
+      PdfDoc::from_path(path)
+        .map(|doc| Self::Pdf(Arc::new(doc)))
+        .map_err(|err| err.to_string())
+    } else {
+      EpubBook::from_path(path)
+        .map(|book| Self::Epub(Arc::new(book)))
+        .map_err(|err| err.to_string())
+    }
+  }
+
+  pub fn is_pdf(&self) -> bool {
+    matches!(self, Self::Pdf(_))
+  }
+
+  pub fn as_epub(&self) -> Option<&Arc<EpubBook>> {
+    match self {
+      Self::Epub(book) => Some(book),
+      Self::Pdf(_) => None,
+    }
+  }
+
+  pub fn as_pdf(&self) -> Option<&Arc<PdfDoc>> {
+    match self {
+      Self::Pdf(doc) => Some(doc),
+      Self::Epub(_) => None,
+    }
+  }
+
+  pub fn metadata(&self) -> &BookMetadata {
+    match self {
+      Self::Epub(book) => &book.metadata,
+      Self::Pdf(doc) => &doc.metadata,
+    }
+  }
+
+  pub fn toc(&self) -> &[TocItem] {
+    match self {
+      Self::Epub(book) => &book.toc,
+      Self::Pdf(doc) => &doc.toc,
+    }
+  }
+
+  pub fn section_count(&self) -> usize {
+    match self {
+      Self::Epub(book) => book.chapters.len(),
+      Self::Pdf(doc) => doc.page_count.max(1),
+    }
+  }
+
+  pub fn section_href(&self, index: usize) -> String {
+    match self {
+      Self::Epub(book) => book
+        .chapters
+        .get(index)
+        .map(|c| c.href.clone())
+        .unwrap_or_default(),
+      Self::Pdf(_) => pdf_page_href(index + 1),
+    }
+  }
+
+  pub fn section_title(&self, index: usize) -> String {
+    match self {
+      Self::Epub(book) => book
+        .chapters
+        .get(index)
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| "无章节内容".to_string()),
+      Self::Pdf(_) => format!("第 {} 页", index + 1),
+    }
+  }
+
+  pub fn section_index_by_href(&self, href: &str) -> Option<usize> {
+    match self {
+      Self::Epub(book) => book.chapter_index_by_href(href),
+      Self::Pdf(doc) => parse_pdf_page_href(href)
+        .map(|p| p.saturating_sub(1).min(doc.page_count.saturating_sub(1))),
+    }
+  }
+
+  pub fn section_order(&self) -> Vec<String> {
+    match self {
+      Self::Epub(book) => book.chapters.iter().map(|c| c.href.clone()).collect(),
+      Self::Pdf(doc) => (1..=doc.page_count.max(1)).map(pdf_page_href).collect(),
+    }
+  }
+
+  pub fn search_epub(&self, query: &str, max_hits: usize) -> Vec<SearchHit> {
+    match self {
+      Self::Epub(book) => book.search(query, max_hits),
+      Self::Pdf(_) => Vec::new(),
+    }
+  }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReaderToolMode {
@@ -17,18 +126,19 @@ pub enum ReaderToolMode {
   AreaBox,
 }
 
-/// Shared backing store for the desktop custom asset handler (`/epub-res/...`).
-/// Uses `Arc<EpubBook>` so the UI state and custom protocol handler share a single
-/// allocation without cloning megabytes of chapters or resources.
-pub type SharedBookHandle = Arc<RwLock<Arc<EpubBook>>>;
+/// Shared backing store for the desktop custom asset handlers (`/epub-res/...` & `/pdf-res/...`).
+pub type SharedBookHandle = Arc<RwLock<BookDocument>>;
 
 /// Application-wide reader state provided through Dioxus context.
 #[derive(Clone, Copy)]
 pub struct ReaderState {
-  pub book: Signal<Arc<EpubBook>>,
+  pub book: Signal<BookDocument>,
   pub is_loading_book: Signal<bool>,
   pub loading_seq: Signal<u64>,
   pub chapter_index: Signal<usize>,
+  /// Incremented on explicit chapter/page navigation (TOC click, prev/next, jump)
+  /// so the PDF viewport scrolls programmatically without fighting passive scroll updates.
+  pub pdf_nav_seq: Signal<u64>,
   pub scroll_ratio: Signal<f64>,
   /// One-shot scroll ratio to restore right after loading a book's saved chapter.
   pub restore_scroll_ratio: Signal<Option<f64>>,
@@ -57,23 +167,23 @@ pub struct ReaderState {
 }
 
 impl ReaderState {
-  pub fn provide(initial_book: Arc<EpubBook>, shared_book: SharedBookHandle) -> Self {
+  pub fn provide(initial_book: BookDocument, shared_book: SharedBookHandle) -> Self {
     let store = AnnotationStore::default_location();
     let prefs_store = PrefsStore::default_location();
     let initial_prefs = prefs_store.load();
 
+    let meta = initial_book.metadata();
     let loaded = store
-      .load_with_legacy(
-        &initial_book.metadata.id,
-        initial_book.metadata.legacy_id.as_deref(),
-        &initial_book.metadata.title,
-      )
-      .unwrap_or_else(|_| {
-        BookAnnotationFile::empty(&initial_book.metadata.id, &initial_book.metadata.title)
-      });
-    let initial_chapter = loaded
-      .last_chapter_index
-      .min(initial_book.chapters.len().saturating_sub(1));
+      .load_with_legacy(&meta.id, meta.legacy_id.as_deref(), &meta.title)
+      .unwrap_or_else(|_| BookAnnotationFile::empty(&meta.id, &meta.title));
+    let initial_chapter = if initial_book.is_pdf() {
+      // PDF page count is confirmed asynchronously by PDF.js once loaded.
+      loaded.last_chapter_index
+    } else {
+      loaded
+        .last_chapter_index
+        .min(initial_book.section_count().saturating_sub(1))
+    };
     let initial_scroll = loaded.last_scroll_ratio.clamp(0.0, 1.0);
     let initial_restore = (initial_scroll > 0.005).then_some(initial_scroll);
 
@@ -87,6 +197,7 @@ impl ReaderState {
       is_loading_book: use_signal(|| false),
       loading_seq: use_signal(|| 0),
       chapter_index: use_signal(|| initial_chapter),
+      pdf_nav_seq: use_signal(|| 0),
       scroll_ratio: use_signal(|| initial_scroll),
       restore_scroll_ratio: use_signal(|| initial_restore),
       pending_fragment: use_signal(|| None),
@@ -137,7 +248,10 @@ impl ReaderState {
   }
 
   pub fn open_file_picker(self) {
-    let mut dialog = rfd::FileDialog::new().add_filter("EPUB 电子书", &["epub", "EPUB"]);
+    let mut dialog = rfd::FileDialog::new()
+      .add_filter("EPUB / PDF 文档", &["epub", "EPUB", "pdf", "PDF"])
+      .add_filter("EPUB 电子书", &["epub", "EPUB"])
+      .add_filter("PDF 文档", &["pdf", "PDF"]);
     if let Some(dir) = self.prefs.read().preferred_open_dir() {
       dialog = dialog.set_directory(dir);
     }
@@ -171,6 +285,17 @@ impl ReaderState {
   }
 
   pub fn adjust_font_size(self, delta: f64) {
+    if self.book.read().is_pdf() {
+      let step = if delta >= 0.0 { 0.15 } else { -0.15 };
+      let mut next_scale = 1.25;
+      self.update_prefs(|p| {
+        p.pdf_zoom_mode = PdfZoomMode::Custom;
+        p.pdf_scale = (p.pdf_scale + step).clamp(0.5, 3.0);
+        next_scale = p.pdf_scale;
+      });
+      self.notify(format!("PDF 缩放：{}%", (next_scale * 100.0).round() as i32));
+      return;
+    }
     let mut next_size = 18.0;
     self.update_prefs(|p| {
       p.font_size_px = (p.font_size_px + delta).clamp(14.0, 28.0);
@@ -180,12 +305,20 @@ impl ReaderState {
   }
 
   pub fn reset_font_size(self) {
+    if self.book.read().is_pdf() {
+      self.update_prefs(|p| {
+        p.pdf_zoom_mode = PdfZoomMode::FitWidth;
+        p.pdf_scale = 1.25;
+      });
+      self.notify("PDF 已恢复适应宽度");
+      return;
+    }
     self.update_prefs(|p| p.font_size_px = 18.0);
     self.notify("正文字号已恢复默认 (18 px)");
   }
 
-  /// Opens an EPUB file or unpacked directory asynchronously on a blocking worker
-  /// thread so large archives never stall the UI thread.
+  /// Opens an EPUB or PDF file asynchronously on a blocking worker thread
+  /// so large files never stall the UI thread.
   pub fn open_book_from_path(mut self, path: &Path) {
     if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
       let dir_str = parent.to_string();
@@ -198,21 +331,21 @@ impl ReaderState {
 
     spawn(async move {
       let parse_path = path_owned.clone();
-      let result = tokio::task::spawn_blocking(move || EpubBook::from_path(&parse_path)).await;
+      let result = tokio::task::spawn_blocking(move || BookDocument::from_path(&parse_path)).await;
       // Ignore stale completions if the user triggered another open while this one ran.
       if (self.loading_seq)() != seq {
         return;
       }
       self.is_loading_book.set(false);
       match result {
-        Ok(Ok(book)) => {
-          let title = book.metadata.title.clone();
-          let authors = book.metadata.authors.join(", ");
+        Ok(Ok(doc)) => {
+          let title = doc.metadata().title.clone();
+          let authors = doc.metadata().authors.join(", ");
           let path_str = path_owned.to_string_lossy().to_string();
           self.update_prefs(|p| p.record_recent_book(title, authors, path_str));
-          self.load_book(Arc::new(book));
+          self.load_book(doc);
         }
-        Ok(Err(err)) => self.notify(format!("打开 EPUB 失败：{err}")),
+        Ok(Err(err)) => self.notify(format!("打开文档失败：{err}")),
         Err(join_err) => self.notify(format!("解析任务异常：{join_err}")),
       }
     });
@@ -222,30 +355,30 @@ impl ReaderState {
     match EpubBook::demo_book() {
       Ok(book) => {
         self.update_prefs(|p| p.last_book_path = None);
-        self.load_book(Arc::new(book));
+        self.load_book(BookDocument::Epub(Arc::new(book)));
       }
       Err(err) => self.notify(format!("加载示例书失败：{err}")),
     }
   }
 
-  pub fn load_book(mut self, new_book: Arc<EpubBook>) {
+  pub fn load_book(mut self, new_book: BookDocument) {
     if let Ok(mut guard) = self.shared_book.read().write() {
-      *guard = Arc::clone(&new_book);
+      *guard = new_book.clone();
     }
+    let meta = new_book.metadata();
+    let is_pdf = new_book.is_pdf();
     let loaded = self
       .store
       .read()
-      .load_with_legacy(
-        &new_book.metadata.id,
-        new_book.metadata.legacy_id.as_deref(),
-        &new_book.metadata.title,
-      )
-      .unwrap_or_else(|_| {
-        BookAnnotationFile::empty(&new_book.metadata.id, &new_book.metadata.title)
-      });
-    let chapter = loaded
-      .last_chapter_index
-      .min(new_book.chapters.len().saturating_sub(1));
+      .load_with_legacy(&meta.id, meta.legacy_id.as_deref(), &meta.title)
+      .unwrap_or_else(|_| BookAnnotationFile::empty(&meta.id, &meta.title));
+    let chapter = if is_pdf {
+      loaded.last_chapter_index
+    } else {
+      loaded
+        .last_chapter_index
+        .min(new_book.section_count().saturating_sub(1))
+    };
     let saved_scroll = loaded.last_scroll_ratio.clamp(0.0, 1.0);
 
     self.book.set(new_book);
@@ -258,16 +391,61 @@ impl ReaderState {
     self.selected_annotation_id.set(None);
     self.last_deleted_annotation.set(None);
     self.annotations.set(loaded.annotations);
-    self.notify("已加载电子书");
+    self.notify(if is_pdf { "已加载 PDF 文档" } else { "已加载电子书" });
+  }
+
+  /// Updates the active `PdfDoc` once PDF.js resolves its exact page count, outline, and metadata.
+  pub fn update_pdf_loaded_info(
+    mut self,
+    book_id: &str,
+    page_count: usize,
+    title: Option<String>,
+    authors: Vec<String>,
+    toc: Vec<TocItem>,
+  ) {
+    let updated = {
+      let current = self.book.read();
+      match &*current {
+        BookDocument::Pdf(pdf) if pdf.metadata.id == book_id => {
+          Some(BookDocument::Pdf(Arc::new(pdf.with_loaded_info(
+            page_count, title, authors, toc,
+          ))))
+        }
+        _ => None,
+      }
+    };
+    if let Some(doc) = updated {
+      let clamped_page = (self.chapter_index)().min(doc.section_count().saturating_sub(1));
+      if let Ok(mut guard) = self.shared_book.read().write() {
+        *guard = doc.clone();
+      }
+      self.book.set(doc);
+      if (self.chapter_index)() != clamped_page {
+        self.chapter_index.set(clamped_page);
+      }
+    }
   }
 
   pub fn go_to_chapter(mut self, index: usize, fragment: Option<String>) {
-    let max_idx = self.book.read().chapters.len().saturating_sub(1);
+    let max_idx = self.book.read().section_count().saturating_sub(1);
     let clamped = index.min(max_idx);
     self.chapter_index.set(clamped);
+    self.pdf_nav_seq.set((self.pdf_nav_seq)().wrapping_add(1));
     self.scroll_ratio.set(0.0);
     self.restore_scroll_ratio.set(None);
     self.pending_fragment.set(fragment);
+    self.persist();
+  }
+
+  /// Updates the current visible PDF page passively from scroll tracking without
+  /// triggering programmatic scroll-into-view.
+  pub fn record_pdf_visible_page(mut self, page_1based: usize) {
+    let max_idx = self.book.read().section_count().saturating_sub(1);
+    let idx = page_1based.saturating_sub(1).min(max_idx);
+    if (self.chapter_index)() == idx {
+      return;
+    }
+    self.chapter_index.set(idx);
     self.persist();
   }
 
@@ -288,7 +466,7 @@ impl ReaderState {
       Some((p, f)) => (p, if f.is_empty() { None } else { Some(f.to_string()) }),
       None => (raw_href, None),
     };
-    let target_idx = self.book.read().chapter_index_by_href(path);
+    let target_idx = self.book.read().section_index_by_href(path);
     if let Some(idx) = target_idx {
       self.go_to_chapter(idx, fragment);
     }
@@ -378,7 +556,7 @@ impl ReaderState {
     let Some((href, ann_id)) = target else {
       return;
     };
-    if let Some(idx) = self.book.read().chapter_index_by_href(&href) {
+    if let Some(idx) = self.book.read().section_index_by_href(&href) {
       self.chapter_index.set(idx);
     }
     self.pending_fragment.set(None);
@@ -388,7 +566,7 @@ impl ReaderState {
   }
 
   pub fn jump_to_search_hit(mut self, chapter_index: usize, query: String, occurrence: usize) {
-    let max_idx = self.book.read().chapters.len().saturating_sub(1);
+    let max_idx = self.book.read().section_count().saturating_sub(1);
     let clamped = chapter_index.min(max_idx);
     self.pending_fragment.set(None);
     self.scroll_to_annotation.set(None);
@@ -399,10 +577,11 @@ impl ReaderState {
 
   pub fn persist(self) {
     let book = self.book.read();
+    let meta = book.metadata();
     let payload = BookAnnotationFile {
       schema_version: BookAnnotationFile::CURRENT_SCHEMA,
-      book_id: book.metadata.id.clone(),
-      book_title: book.metadata.title.clone(),
+      book_id: meta.id.clone(),
+      book_title: meta.title.clone(),
       last_chapter_index: (self.chapter_index)(),
       last_scroll_ratio: (self.scroll_ratio)(),
       annotations: self.annotations.read().clone(),

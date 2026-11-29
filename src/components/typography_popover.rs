@@ -14,12 +14,13 @@ use crate::components::ui::separator::Separator;
 use crate::components::ui::slider::Slider;
 use crate::components::ui::textarea::{Textarea, TextareaSize};
 use crate::components::ui::utils::UiDensity;
-use crate::prefs::{CodeFont, ReaderFont, ReaderTextAlign, ReaderTheme, RenderMode};
+use crate::prefs::{CodeFont, PdfZoomMode, ReaderFont, ReaderTextAlign, ReaderTheme, RenderMode};
 use crate::state::use_reader_state;
 
 #[component]
 pub fn TypographyPopover() -> Element {
   let state = use_reader_state();
+  let is_pdf = state.book.read().is_pdf();
   let prefs = state.prefs.read().clone();
   let code_font_preview_css = prefs.code_font_css();
   let mut show_custom_css = use_signal(|| !prefs.custom_css.trim().is_empty());
@@ -28,7 +29,7 @@ pub fn TypographyPopover() -> Element {
     Popover {
       PopoverTrigger {
         class: button_class(ButtonVariant::Outline, ButtonSize::Xs, UiDensity::Compact, "gap-1"),
-        "Aa 排版"
+        if is_pdf { "视图 / 缩放" } else { "Aa 排版" }
       }
       PopoverContent {
         side: OverlaySide::Bottom,
@@ -42,7 +43,117 @@ pub fn TypographyPopover() -> Element {
         class: "w-80 p-0 shadow-lg",
         ScrollArea { class: "max-h-[78vh]",
           ScrollAreaViewport { class: "p-4",
-            div { class: "flex flex-col gap-3.5",
+            if is_pdf {
+              div { class: "flex flex-col gap-3.5",
+                // Theme switcher
+                div { class: "flex flex-col gap-1.5",
+                  Label { class: "text-xs text-muted-foreground", "阅读主题" }
+                  div { class: "grid grid-cols-3 gap-1.5",
+                    for theme in [ReaderTheme::Light, ReaderTheme::Sepia, ReaderTheme::Dark] {
+                      Button {
+                        size: ButtonSize::Xs,
+                        variant: if prefs.theme == theme {
+                          ButtonVariant::Primary
+                        } else {
+                          ButtonVariant::Outline
+                        },
+                        onclick: move |_| state.update_prefs(|p| p.theme = theme),
+                        "{theme.label_zh()}"
+                      }
+                    }
+                  }
+                }
+
+                // Dark mode PDF inversion toggle
+                div { class: "flex items-center justify-between",
+                  Label { class: "text-xs text-muted-foreground", "暗黑模式页面反色" }
+                  div { class: "flex items-center gap-1",
+                    Button {
+                      size: ButtonSize::Xs,
+                      variant: if prefs.pdf_dark_invert { ButtonVariant::Primary } else { ButtonVariant::Outline },
+                      onclick: move |_| state.update_prefs(|p| p.pdf_dark_invert = true),
+                      "开启"
+                    }
+                    Button {
+                      size: ButtonSize::Xs,
+                      variant: if !prefs.pdf_dark_invert { ButtonVariant::Primary } else { ButtonVariant::Outline },
+                      onclick: move |_| state.update_prefs(|p| p.pdf_dark_invert = false),
+                      "关闭"
+                    }
+                  }
+                }
+
+                Separator {}
+
+                // Zoom mode selector
+                div { class: "flex flex-col gap-1.5",
+                  Label { class: "text-xs text-muted-foreground", "页面缩放模式" }
+                  div { class: "grid grid-cols-3 gap-1.5",
+                    for mode in [PdfZoomMode::FitWidth, PdfZoomMode::FitPage, PdfZoomMode::Custom] {
+                      Button {
+                        size: ButtonSize::Xs,
+                        variant: if prefs.pdf_zoom_mode == mode {
+                          ButtonVariant::Primary
+                        } else {
+                          ButtonVariant::Outline
+                        },
+                        onclick: move |_| state.update_prefs(|p| p.pdf_zoom_mode = mode),
+                        "{mode.label_zh()}"
+                      }
+                    }
+                  }
+                }
+
+                // Custom zoom scale slider
+                div { class: "flex flex-col gap-1.5",
+                  div { class: "flex items-center justify-between text-xs",
+                    Label { class: "text-xs text-muted-foreground", "自定义缩放" }
+                    span { class: "tabular-nums text-foreground",
+                      "{(prefs.pdf_scale * 100.0).round() as i32}%"
+                    }
+                  }
+                  Slider {
+                    value: prefs.pdf_scale,
+                    min: 0.5,
+                    max: 3.0,
+                    step: 0.05,
+                    on_value_change: move |v: f64| {
+                      state.mutate_prefs(|p| {
+                        p.pdf_zoom_mode = PdfZoomMode::Custom;
+                        p.pdf_scale = v.clamp(0.5, 3.0);
+                      });
+                    },
+                    on_value_commit: move |v: f64| {
+                      state.update_prefs(|p| {
+                        p.pdf_zoom_mode = PdfZoomMode::Custom;
+                        p.pdf_scale = v.clamp(0.5, 3.0);
+                      });
+                    },
+                  }
+                  div { class: "mt-1 flex items-center justify-between gap-1.5",
+                    Button {
+                      size: ButtonSize::Xs,
+                      variant: ButtonVariant::Outline,
+                      onclick: move |_| state.adjust_font_size(-1.0),
+                      "缩小 ⌘-"
+                    }
+                    Button {
+                      size: ButtonSize::Xs,
+                      variant: ButtonVariant::Ghost,
+                      onclick: move |_| state.reset_font_size(),
+                      "重置 ⌘0"
+                    }
+                    Button {
+                      size: ButtonSize::Xs,
+                      variant: ButtonVariant::Outline,
+                      onclick: move |_| state.adjust_font_size(1.0),
+                      "放大 ⌘+"
+                    }
+                  }
+                }
+              }
+            } else {
+              div { class: "flex flex-col gap-3.5",
               // Render Mode: Reflowed vs Original Scoped EPUB CSS
               div { class: "flex flex-col gap-1.5",
                 div { class: "flex items-center justify-between",
@@ -329,6 +440,7 @@ pub fn TypographyPopover() -> Element {
                   }
                 }
               }
+            }
             }
           }
         }

@@ -148,6 +148,25 @@ impl ReaderTextAlign {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfZoomMode {
+  #[default]
+  FitWidth,
+  FitPage,
+  Custom,
+}
+
+impl PdfZoomMode {
+  pub fn label_zh(self) -> &'static str {
+    match self {
+      Self::FitWidth => "适应宽度",
+      Self::FitPage => "适应页面",
+      Self::Custom => "自定义比例",
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentBook {
   pub title: String,
@@ -179,6 +198,9 @@ pub struct ReaderPrefs {
   pub show_inspector: bool,
   pub left_panel_size: f64,
   pub right_panel_size: f64,
+  pub pdf_zoom_mode: PdfZoomMode,
+  pub pdf_scale: f64,
+  pub pdf_dark_invert: bool,
 }
 
 impl Default for ReaderPrefs {
@@ -205,6 +227,9 @@ impl Default for ReaderPrefs {
       show_inspector: true,
       left_panel_size: 20.0,
       right_panel_size: 25.0,
+      pdf_zoom_mode: PdfZoomMode::FitWidth,
+      pdf_scale: 1.25,
+      pdf_dark_invert: true,
     }
   }
 }

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 
 use crate::components::ui::badge::{Badge, BadgeSize, BadgeStyle, BadgeVariant};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::progress::{Progress, ProgressSize};
 use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::Separator;
@@ -18,26 +20,28 @@ use crate::state::use_reader_state;
 pub fn TocSidebar() -> Element {
   let state = use_reader_state();
   let book = state.book.read();
-  let title = book.metadata.title.clone();
-  let cover_url = book
-    .metadata
+  let is_pdf = book.is_pdf();
+  let meta = book.metadata();
+  let title = meta.title.clone();
+  let cover_url = meta
     .cover_href
     .as_deref()
     .filter(|href| !href.trim().is_empty())
     .map(|href| format!("{}/{}", EPUB_ASSET_PREFIX, percent_encode_path(href)));
-  let authors = if book.metadata.authors.is_empty() {
-    "未知作者".to_string()
+  let authors = if meta.authors.is_empty() {
+    if is_pdf {
+      "PDF 文档".to_string()
+    } else {
+      "未知作者".to_string()
+    }
   } else {
-    book.metadata.authors.join(" · ")
+    meta.authors.join(" · ")
   };
-  let toc = book.toc.clone();
-  let total_chapters = book.chapters.len().max(1);
-  let current_idx = (state.chapter_index)();
-  let current_href = book
-    .chapters
-    .get(current_idx)
-    .map(|c| c.href.clone())
-    .unwrap_or_default();
+  let toc = book.toc().to_vec();
+  let total_chapters = book.section_count().max(1);
+  let current_idx = (state.chapter_index)().min(total_chapters.saturating_sub(1));
+  let current_href = book.section_href(current_idx);
+  let book_id = meta.id.clone();
   drop(book);
 
   // Build initial expanded branch list (expand top-level chapters by default).
@@ -49,8 +53,8 @@ pub fn TocSidebar() -> Element {
   let mut expanded_ids = use_signal(|| default_expanded);
 
   // Reset expanded branches when switching books.
-  let book_id = state.book.read().metadata.id.clone();
   let mut last_book_id = use_signal(|| book_id.clone());
+  let mut page_jump_input = use_signal(String::new);
   if *last_book_id.read() != book_id {
     last_book_id.set(book_id);
     let next_expanded: Vec<String> = toc
@@ -111,29 +115,78 @@ pub fn TocSidebar() -> Element {
 
       div { class: "flex items-center justify-between px-3.5 py-2 text-xs font-medium text-muted-foreground",
         span { "目录大纲" }
-        span { class: "tabular-nums", "{total_chapters} 章" }
+        span { class: "tabular-nums",
+          if is_pdf {
+            "{total_chapters} 页"
+          } else {
+            "{total_chapters} 章"
+          }
+        }
+      }
+
+      if is_pdf {
+        div { class: "flex items-center gap-1.5 px-3 pb-2",
+          Input {
+            size: InputSize::Sm,
+            placeholder: "跳至页码 (1-{total_chapters})…",
+            value: "{page_jump_input}",
+            class: "flex-1 text-xs tabular-nums",
+            on_value_change: move |val| page_jump_input.set(val),
+            onkeydown: move |ev: KeyboardEvent| {
+              if ev.key() == Key::Enter {
+                let parsed = page_jump_input.read().trim().parse::<usize>().ok();
+                if let Some(page) = parsed
+                  && page >= 1
+                {
+                  state.go_to_chapter(page.saturating_sub(1), None);
+                  page_jump_input.set(String::new());
+                }
+              }
+            },
+          }
+          Button {
+            size: ButtonSize::Xs,
+            variant: ButtonVariant::Outline,
+            onclick: move |_| {
+              let parsed = page_jump_input.read().trim().parse::<usize>().ok();
+              if let Some(page) = parsed
+                && page >= 1
+              {
+                state.go_to_chapter(page.saturating_sub(1), None);
+                page_jump_input.set(String::new());
+              }
+            },
+            "跳转"
+          }
+        }
       }
 
       ScrollArea { class: "flex-1 min-h-0",
         ScrollAreaViewport { class: "px-2 pb-4",
-          Tree {
-            "aria-label": "电子书目录",
-            toggle_on_select: false,
-            expanded: Some(expanded_ids()),
-            on_expanded_change: move |next: Vec<String>| expanded_ids.set(next),
-            selected: Some(active_toc_id),
-            on_selected_change: move |selected_id: String| {
-              if let Some((href, frag)) = toc_targets.get(&selected_id)
-                && let Some(idx) = state.book.read().chapter_index_by_href(href)
-              {
-                state.go_to_chapter(idx, frag.clone());
-              }
-            },
-            for item in toc.iter() {
-              TocBranch {
-                key: "{item.id}",
-                item: item.clone(),
-                counts: chapter_ann_counts.clone(),
+          if is_pdf && toc.is_empty() {
+            div { class: "px-2 py-6 text-center text-xs text-muted-foreground",
+              "该 PDF 无内置目录书签，可使用上方页码跳转或 ⌘K 全文搜索。"
+            }
+          } else {
+            Tree {
+              "aria-label": "文档目录",
+              toggle_on_select: false,
+              expanded: Some(expanded_ids()),
+              on_expanded_change: move |next: Vec<String>| expanded_ids.set(next),
+              selected: Some(active_toc_id),
+              on_selected_change: move |selected_id: String| {
+                if let Some((href, frag)) = toc_targets.get(&selected_id)
+                  && let Some(idx) = state.book.read().section_index_by_href(href)
+                {
+                  state.go_to_chapter(idx, frag.clone());
+                }
+              },
+              for item in toc.iter() {
+                TocBranch {
+                  key: "{item.id}",
+                  item: item.clone(),
+                  counts: chapter_ann_counts.clone(),
+                }
               }
             }
           }

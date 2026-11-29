@@ -45,8 +45,8 @@
 
 ## Phase 8: Batch 1 — PDF Core Engine, Streaming & Viewport
 
-- [ ] **Task 23** *(TODO)*: Vendor minimal offline PDF.js (`pdf.min.mjs`, `pdf.worker.min.mjs`) & compressed `cmaps.zip`, add `src/pdf/` (`PdfDoc`, stable fingerprint, HTTP Range reader, cmap zip reader) and `BookDocument::{Epub, Pdf}` unification (`assets/pdfjs/`, `src/pdf/`, `src/state.rs`, `src/main.rs`)
-- [ ] **Task 24** *(TODO)*: Build virtualized PDF.js viewer (`assets/pdf_viewer.js`, `assets/reader.css`), `/pdf-res/` custom protocol with `206 Partial Content` Range streaming, PDF zoom/dark-filter controls in `TypographyPopover`, and PDF outline/page navigation in `TocSidebar` & `AppShell`
+- [x] **Task 23** *(DONE)*: Vendor minimal offline PDF.js (`pdf.min.mjs`, `pdf.worker.min.mjs`) & compressed `cmaps.zip`, add `src/pdf/` (`PdfDoc`, stable fingerprint, HTTP Range reader, cmap zip reader) and `BookDocument::{Epub, Pdf}` unification (`assets/pdfjs/`, `src/pdf/`, `src/state.rs`, `src/main.rs`)
+- [x] **Task 24** *(DONE)*: Build virtualized PDF.js viewer (`assets/pdf_viewer.js`, `assets/reader.css`), `/pdf-res/` custom protocol with `206 Partial Content` Range streaming, PDF zoom/dark-filter controls in `TypographyPopover`, and PDF outline/page navigation in `TocSidebar` & `AppShell`
 
 ## Phase 9: Batch 2 — PDF Annotations, Unified Search, Export & Packaging
 

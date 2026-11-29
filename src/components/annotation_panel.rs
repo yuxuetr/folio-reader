@@ -30,14 +30,10 @@ pub fn AnnotationPanel() -> Element {
   let all_annotations = state.annotations.read().clone();
   let total_count = all_annotations.len();
 
-  let current_chapter_href = {
+  let (current_chapter_href, is_pdf) = {
     let book = state.book.read();
     let idx = (state.chapter_index)();
-    book
-      .chapters
-      .get(idx)
-      .map(|c| c.href.clone())
-      .unwrap_or_default()
+    (book.section_href(idx), book.is_pdf())
   };
 
   let active_color = HighlightColor::from_key(&color_filter.read());
@@ -123,14 +119,15 @@ pub fn AnnotationPanel() -> Element {
           disabled: total_count == 0,
           onclick: move |_| {
             let book = state.book.read();
-            let chapter_order: Vec<String> = book.chapters.iter().map(|c| c.href.clone()).collect();
+            let chapter_order = book.section_order();
+            let meta = book.metadata();
             let md = export_markdown(
-              &book.metadata.title,
-              &book.metadata.authors,
+              &meta.title,
+              &meta.authors,
               &chapter_order,
               &state.annotations.read(),
             );
-            let default_name = sanitized_export_filename(&book.metadata.title);
+            let default_name = sanitized_export_filename(&meta.title);
             drop(book);
             if let Some(path) = rfd::FileDialog::new()
               .set_file_name(&default_name)
@@ -169,7 +166,7 @@ pub fn AnnotationPanel() -> Element {
               size: ButtonSize::Xs,
               variant: if only_current_chapter { ButtonVariant::Primary } else { ButtonVariant::Outline },
               onclick: move |_| chapter_only.set(true),
-              "本章"
+              if is_pdf { "本页" } else { "本章" }
             }
           }
           if has_active_filters {

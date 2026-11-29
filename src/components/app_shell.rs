@@ -58,7 +58,7 @@ pub fn AppShell() -> Element {
   let right_w = if show_inspector { (state.right_panel_size)() } else { 0.0 };
   let center_w = (100.0 - left_w - right_w).max(35.0);
 
-  let book_title = state.book.read().metadata.title.clone();
+  let book_title = state.book.read().metadata().title.clone();
   let recent_books = state.prefs.read().recent_books.clone();
   let search_query_trimmed = search_text.read().trim().to_string();
   let search_query_lower = search_query_trimmed.to_lowercase();
@@ -66,7 +66,7 @@ pub fn AppShell() -> Element {
   let active_scope = (search_scope)();
 
   let content_hits = if modal_open && !search_query_trimmed.is_empty() {
-    state.book.read().search(&search_query_trimmed, 30)
+    state.book.read().search_epub(&search_query_trimmed, 30)
   } else {
     Vec::new()
   };
@@ -127,7 +127,7 @@ pub fn AppShell() -> Element {
               size: ButtonSize::Xs,
               variant: ButtonVariant::Outline,
               onclick: move |_| state.open_file_picker(),
-              "打开 EPUB"
+              "打开文档"
             }
             Dropdown {
               DropdownTrigger {

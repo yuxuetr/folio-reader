@@ -15,12 +15,13 @@ use crate::components::ui::overlay::{DismissBehavior, OverlayAlign, OverlaySide}
 use crate::components::ui::popover::{Popover, PopoverContent};
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::textarea::{Textarea, TextareaSize};
-use crate::epub::EPUB_ASSET_PREFIX;
 use crate::epub::css_scope::scope_css;
-use crate::prefs::{CodeFont, RenderMode};
+use crate::epub::{EPUB_ASSET_PREFIX, TocItem};
+use crate::prefs::{CodeFont, PdfZoomMode, RenderMode};
 use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
 
 const READER_BRIDGE_JS: &str = include_str!("../../assets/reader_bridge.js");
+const PDF_VIEWER_JS: &str = include_str!("../../assets/pdf_viewer.js");
 
 #[derive(Debug, Clone, PartialEq)]
 struct PendingSelection {
@@ -74,6 +75,19 @@ enum BridgeEvent {
   Shortcut {
     action: String,
   },
+  PdfLoaded {
+    book_id: String,
+    page_count: usize,
+    title: Option<String>,
+    authors: Vec<String>,
+    toc: Vec<TocItem>,
+  },
+  PdfPageChanged {
+    page: usize,
+  },
+  PdfError {
+    message: String,
+  },
 }
 
 #[derive(Serialize)]
@@ -108,11 +122,13 @@ pub fn ReaderPane() -> Element {
   let mut open_callout = use_signal(|| None::<OpenCallout>);
   let mut note_draft = use_signal(String::new);
 
-  // Boot the JS DOM bridge once and listen for selection / area-box / link events.
+  // Boot the EPUB and PDF JS bridges once and listen for selection / area-box / link / PDF events.
   use_effect(move || {
     let script = format!(
       r#"{READER_BRIDGE_JS}
+      {PDF_VIEWER_JS}
       window.__epubReader.attachEmitter((payload) => dioxus.send(payload));
+      window.__pdfReader.attachEmitter((payload) => dioxus.send(payload));
       await new Promise(() => {{}});
       "#
     );
@@ -212,7 +228,7 @@ pub fn ReaderPane() -> Element {
             }
             "next_chapter" => {
               let idx = (state.chapter_index)();
-              let total = state.book.read().chapters.len();
+              let total = state.book.read().section_count();
               if idx + 1 < total {
                 pending_selection.set(None);
                 open_callout.set(None);
@@ -244,12 +260,27 @@ pub fn ReaderPane() -> Element {
             }
             _ => {}
           },
+          BridgeEvent::PdfLoaded {
+            book_id,
+            page_count,
+            title,
+            authors,
+            toc,
+          } => {
+            state.update_pdf_loaded_info(&book_id, page_count, title, authors, toc);
+          }
+          BridgeEvent::PdfPageChanged { page } => {
+            state.record_pdf_visible_page(page);
+          }
+          BridgeEvent::PdfError { message } => {
+            state.notify(format!("PDF 渲染错误：{message}"));
+          }
         }
       }
     });
   });
 
-  // Sync active tool mode (Select vs AreaBox) & active color to JS bridge.
+  // Sync active tool mode (Select vs AreaBox) & active color to both EPUB and PDF JS bridges.
   use_effect(move || {
     let tool = match (state.active_tool)() {
       ReaderToolMode::Select => "select",
@@ -257,7 +288,61 @@ pub fn ReaderPane() -> Element {
     };
     let color = (state.default_color)().as_key();
     let _ = document::eval(&format!(
-      "if (window.__epubReader) window.__epubReader.setTool({tool:?}, {color:?});"
+      "if (window.__epubReader) window.__epubReader.setTool({tool:?}, {color:?});
+       if (window.__pdfReader) window.__pdfReader.setTool({tool:?}, {color:?});"
+    ));
+  });
+
+  // Load or unload the PDF.js viewer whenever the active document changes.
+  use_effect(move || {
+    let (is_pdf, doc_id) = {
+      let doc = state.book.read();
+      (doc.is_pdf(), doc.metadata().id.clone())
+    };
+    if is_pdf {
+      let initial_page = (state.chapter_index)() + 1;
+      let prefs = state.prefs.read();
+      let zoom_mode = match prefs.pdf_zoom_mode {
+        PdfZoomMode::FitWidth => "fit_width",
+        PdfZoomMode::FitPage => "fit_page",
+        PdfZoomMode::Custom => "custom",
+      };
+      let scale = prefs.pdf_scale;
+      let _ = document::eval(&format!(
+        "requestAnimationFrame(() => {{ if (window.__pdfReader) window.__pdfReader.loadDocument({doc_id:?}, {initial_page}, {zoom_mode:?}, {scale}); }});"
+      ));
+    } else {
+      let _ = document::eval("if (window.__pdfReader) window.__pdfReader.unload();");
+    }
+  });
+
+  // Apply PDF zoom mode / scale updates live without reloading the document.
+  use_effect(move || {
+    let is_pdf = state.book.read().is_pdf();
+    if !is_pdf {
+      return;
+    }
+    let prefs = state.prefs.read();
+    let zoom_mode = match prefs.pdf_zoom_mode {
+      PdfZoomMode::FitWidth => "fit_width",
+      PdfZoomMode::FitPage => "fit_page",
+      PdfZoomMode::Custom => "custom",
+    };
+    let scale = prefs.pdf_scale;
+    let _ = document::eval(&format!(
+      "if (window.__pdfReader) window.__pdfReader.setZoom({zoom_mode:?}, {scale});"
+    ));
+  });
+
+  // Scroll PDF viewer on explicit page navigation (TOC click, page jump, prev/next, shortcuts).
+  use_effect(move || {
+    let nav_seq = (state.pdf_nav_seq)();
+    if nav_seq == 0 || !state.book.read().is_pdf() {
+      return;
+    }
+    let target_page = (state.chapter_index)() + 1;
+    let _ = document::eval(&format!(
+      "if (window.__pdfReader) window.__pdfReader.goToPage({target_page}, true);"
     ));
   });
 
@@ -265,13 +350,13 @@ pub fn ReaderPane() -> Element {
   // (active selection toggles are handled independently without rebuilding `<mark>` DOM).
   use_effect(move || {
     let chapter_idx = (state.chapter_index)();
-    let chapter_href = state
-      .book
-      .read()
-      .chapters
-      .get(chapter_idx)
-      .map(|c| c.href.clone())
-      .unwrap_or_default();
+    let (is_pdf, chapter_href) = {
+      let book = state.book.read();
+      (book.is_pdf(), book.section_href(chapter_idx))
+    };
+    if is_pdf {
+      return;
+    }
     let annotations = state.annotations.read();
 
     let mut text_items = Vec::new();
@@ -391,13 +476,13 @@ pub fn ReaderPane() -> Element {
   });
 
   let book = state.book.read();
+  let is_pdf = book.is_pdf();
   let chapter_idx = (state.chapter_index)();
-  let total_chapters = book.chapters.len();
-  let chapter = book.chapters.get(chapter_idx);
-  let chapter_title = chapter
-    .map(|c| c.title.clone())
-    .unwrap_or_else(|| "无章节内容".to_string());
-  let chapter_html = chapter
+  let total_chapters = book.section_count();
+  let chapter_title = book.section_title(chapter_idx);
+  let chapter_html = book
+    .as_epub()
+    .and_then(|epub| epub.chapters.get(chapter_idx))
     .map(|c| c.sanitized_html.clone())
     .unwrap_or_default();
 
@@ -421,7 +506,10 @@ pub fn ReaderPane() -> Element {
     String::new()
   };
   let chapter_scoped_css = if original_css_mode {
-    book.chapter_scoped_css(chapter_idx)
+    book
+      .as_epub()
+      .map(|epub| epub.chapter_scoped_css(chapter_idx))
+      .unwrap_or_default()
   } else {
     String::new()
   };
@@ -509,50 +597,23 @@ pub fn ReaderPane() -> Element {
 
       ContextMenu {
         ContextMenuTrigger { class: "flex-1 min-h-0 overflow-hidden",
-          div {
-            id: "epub-reader-scroll",
-            class: "h-full w-full overflow-y-auto px-6 py-8",
-            div {
-              id: "epub-chapter-stage",
-              class: "epub-chapter-stage mx-auto rounded-xl border border-border/70 px-10 py-10 shadow-xs",
-              style: "max-width: {max_width + 80.0}px;",
-              "data-tool": tool_attr,
-
-              // Chapter header indicator
-              div { class: "mb-6 flex items-center justify-between border-b border-border/60 pb-3 text-xs text-muted-foreground",
-                span { class: "truncate font-medium", "{chapter_title}" }
-                span { class: "shrink-0 tabular-nums", "{chapter_idx + 1} / {total_chapters}" }
-              }
-
-              // Optional scoped original EPUB chapter CSS + explicit code font override + user Custom CSS
-              if original_css_mode && !chapter_scoped_css.is_empty() {
-                style { dangerous_inner_html: "{chapter_scoped_css}" }
-              }
-              if !code_font_style_rule.is_empty() {
-                style { dangerous_inner_html: "{code_font_style_rule}" }
-              }
-              if !custom_scoped_css_str.is_empty() {
-                style { dangerous_inner_html: "{custom_scoped_css_str}" }
-              }
-
-              // Sanitized EPUB XHTML body (with syntax-highlighted code blocks)
-              article {
-                id: "epub-chapter-body",
-                class: "{body_class}",
-                style: "{body_style}",
-                dangerous_inner_html: "{chapter_html}",
-              }
-
-              // Positioned rectangular Area Box overlay layer
+          if is_pdf {
+            div { class: "flex h-full w-full flex-col overflow-hidden",
               div {
-                id: "epub-area-layer",
-                class: "epub-area-layer",
+                id: "pdf-scroller",
+                class: format!(
+                  "pdf-viewport flex-1 min-h-0 overflow-auto{}",
+                  if prefs.pdf_dark_invert { " pdf-dark-invert" } else { "" }
+                ),
+                div {
+                  id: "pdf-pages-root",
+                  class: "pdf-pages-root",
+                }
               }
-
-              // Chapter pagination footer
-              div { class: "mt-12 flex items-center justify-between border-t border-border/60 pt-5",
+              // Bottom PDF navigation & zoom status bar
+              div { class: "flex h-9 shrink-0 items-center justify-between border-t border-border/70 bg-background/95 px-4 text-xs text-muted-foreground",
                 Button {
-                  size: ButtonSize::Sm,
+                  size: ButtonSize::Xs,
                   variant: ButtonVariant::Outline,
                   disabled: chapter_idx == 0,
                   onclick: move |_| {
@@ -562,13 +623,21 @@ pub fn ReaderPane() -> Element {
                       state.go_to_chapter(chapter_idx - 1, None);
                     }
                   },
-                  "← 上一章"
+                  "← 上一页"
                 }
-                span { class: "text-xs text-muted-foreground tabular-nums",
-                  "第 {chapter_idx + 1} 章，共 {total_chapters} 章"
+                div { class: "flex items-center gap-3 tabular-nums",
+                  span { "第 {chapter_idx + 1} 页 / 共 {total_chapters} 页" }
+                  span { class: "text-border", "|" }
+                  span {
+                    match prefs.pdf_zoom_mode {
+                      PdfZoomMode::FitWidth => "适应宽度".to_string(),
+                      PdfZoomMode::FitPage => "适应页面".to_string(),
+                      PdfZoomMode::Custom => format!("{}%", (prefs.pdf_scale * 100.0).round() as i32),
+                    }
+                  }
                 }
                 Button {
-                  size: ButtonSize::Sm,
+                  size: ButtonSize::Xs,
                   variant: ButtonVariant::Outline,
                   disabled: chapter_idx + 1 >= total_chapters,
                   onclick: move |_| {
@@ -578,7 +647,82 @@ pub fn ReaderPane() -> Element {
                       state.go_to_chapter(chapter_idx + 1, None);
                     }
                   },
-                  "下一章 →"
+                  "下一页 →"
+                }
+              }
+            }
+          } else {
+            div {
+              id: "epub-reader-scroll",
+              class: "h-full w-full overflow-y-auto px-6 py-8",
+              div {
+                id: "epub-chapter-stage",
+                class: "epub-chapter-stage mx-auto rounded-xl border border-border/70 px-10 py-10 shadow-xs",
+                style: "max-width: {max_width + 80.0}px;",
+                "data-tool": tool_attr,
+
+                // Chapter header indicator
+                div { class: "mb-6 flex items-center justify-between border-b border-border/60 pb-3 text-xs text-muted-foreground",
+                  span { class: "truncate font-medium", "{chapter_title}" }
+                  span { class: "shrink-0 tabular-nums", "{chapter_idx + 1} / {total_chapters}" }
+                }
+
+                // Optional scoped original EPUB chapter CSS + explicit code font override + user Custom CSS
+                if original_css_mode && !chapter_scoped_css.is_empty() {
+                  style { dangerous_inner_html: "{chapter_scoped_css}" }
+                }
+                if !code_font_style_rule.is_empty() {
+                  style { dangerous_inner_html: "{code_font_style_rule}" }
+                }
+                if !custom_scoped_css_str.is_empty() {
+                  style { dangerous_inner_html: "{custom_scoped_css_str}" }
+                }
+
+                // Sanitized EPUB XHTML body (with syntax-highlighted code blocks)
+                article {
+                  id: "epub-chapter-body",
+                  class: "{body_class}",
+                  style: "{body_style}",
+                  dangerous_inner_html: "{chapter_html}",
+                }
+
+                // Positioned rectangular Area Box overlay layer
+                div {
+                  id: "epub-area-layer",
+                  class: "epub-area-layer",
+                }
+
+                // Chapter pagination footer
+                div { class: "mt-12 flex items-center justify-between border-t border-border/60 pt-5",
+                  Button {
+                    size: ButtonSize::Sm,
+                    variant: ButtonVariant::Outline,
+                    disabled: chapter_idx == 0,
+                    onclick: move |_| {
+                      if chapter_idx > 0 {
+                        pending_selection.set(None);
+                        open_callout.set(None);
+                        state.go_to_chapter(chapter_idx - 1, None);
+                      }
+                    },
+                    "← 上一章"
+                  }
+                  span { class: "text-xs text-muted-foreground tabular-nums",
+                    "第 {chapter_idx + 1} 章，共 {total_chapters} 章"
+                  }
+                  Button {
+                    size: ButtonSize::Sm,
+                    variant: ButtonVariant::Outline,
+                    disabled: chapter_idx + 1 >= total_chapters,
+                    onclick: move |_| {
+                      if chapter_idx + 1 < total_chapters {
+                        pending_selection.set(None);
+                        open_callout.set(None);
+                        state.go_to_chapter(chapter_idx + 1, None);
+                      }
+                    },
+                    "下一章 →"
+                  }
                 }
               }
             }
@@ -865,10 +1009,9 @@ fn open_external_url(url: &str) -> std::io::Result<()> {
 fn current_chapter_meta(state: ReaderState) -> (String, String, String) {
   let book = state.book.read();
   let idx = (state.chapter_index)();
-  let (href, title) = book
-    .chapters
-    .get(idx)
-    .map(|c| (c.href.clone(), c.title.clone()))
-    .unwrap_or_else(|| (String::new(), "Untitled".to_string()));
-  (book.metadata.id.clone(), href, title)
+  (
+    book.metadata().id.clone(),
+    book.section_href(idx),
+    book.section_title(idx),
+  )
 }

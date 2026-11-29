@@ -12,6 +12,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::Deserialize;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -70,12 +71,14 @@ pub struct BookMetadata {
   pub cover_href: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TocItem {
   pub id: String,
   pub label: String,
   pub href: String,
+  #[serde(default)]
   pub fragment: Option<String>,
+  #[serde(default)]
   pub children: Vec<TocItem>,
 }
 

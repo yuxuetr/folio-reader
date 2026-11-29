@@ -639,3 +639,215 @@
 .theme-dark .epub-chapter-body.epub-original-css img {
   filter: brightness(0.92);
 }
+
+/* ==========================================================================
+   Offline PDF.js Virtualized Viewport, TextLayer & Normalized Annotations
+   ========================================================================== */
+
+.pdf-viewport {
+  background-color: color-mix(in srgb, var(--reader-bg) 92%, var(--foreground) 8%);
+}
+
+.pdf-pages-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 24px 64px;
+  min-height: 100%;
+}
+
+.pdf-loading-state {
+  margin-top: 4rem;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.pdf-error-state {
+  color: var(--destructive);
+}
+
+.pdf-page-shell {
+  position: relative;
+  background-color: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.theme-dark .pdf-page-shell {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.pdf-page-canvas {
+  display: block;
+  position: relative;
+  z-index: 1;
+}
+
+/* Reading theme visual filters for PDF canvas (keep annotations crisp above canvas) */
+.theme-sepia .pdf-page-canvas {
+  filter: sepia(0.18) brightness(0.97) contrast(0.98);
+}
+
+.theme-dark .pdf-viewport.pdf-dark-invert .pdf-page-canvas {
+  filter: invert(0.88) hue-rotate(180deg) brightness(0.96) contrast(0.95);
+}
+
+/* PDF.js v4 TextLayer: transparent positioned spans aligned over canvas */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer span,
+.pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(37, 123, 224, 0.28);
+}
+
+.pdf-pages-root.pdf-area-mode .pdf-text-layer {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-pages-root.pdf-area-mode .pdf-page-shell {
+  cursor: crosshair;
+}
+
+/* Page annotation overlay sits above canvas and interacts cleanly with TextLayer */
+.pdf-ann-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.pdf-hl-rect {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 3px;
+  box-sizing: border-box;
+  transition: box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.pdf-hl-rect.pdf-style-highlight {
+  background-color: var(--ann-bg);
+  mix-blend-mode: multiply;
+}
+
+.theme-dark .pdf-viewport.pdf-dark-invert .pdf-hl-rect.pdf-style-highlight {
+  mix-blend-mode: screen;
+  opacity: 0.72;
+}
+
+.pdf-hl-rect.pdf-style-underline {
+  background-color: transparent;
+  border-bottom: 2px solid var(--ann-stroke);
+  border-radius: 0;
+}
+
+.pdf-hl-rect.pdf-style-wavy {
+  background-color: transparent;
+  border-radius: 0;
+  background-repeat: repeat-x;
+  background-position: 0 100%;
+  background-size: 10px 4px;
+}
+
+.pdf-hl-rect.pdf-style-wavy.epub-color-yellow {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='4' viewBox='0 0 10 4'%3E%3Cpath d='M0 3 Q 2.5 0, 5 2 T 10 2' fill='none' stroke='%23d99b00' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.pdf-hl-rect.pdf-style-wavy.epub-color-green {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='4' viewBox='0 0 10 4'%3E%3Cpath d='M0 3 Q 2.5 0, 5 2 T 10 2' fill='none' stroke='%232f9e34' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.pdf-hl-rect.pdf-style-wavy.epub-color-blue {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='4' viewBox='0 0 10 4'%3E%3Cpath d='M0 3 Q 2.5 0, 5 2 T 10 2' fill='none' stroke='%23257be0' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.pdf-hl-rect.pdf-style-wavy.epub-color-pink {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='4' viewBox='0 0 10 4'%3E%3Cpath d='M0 3 Q 2.5 0, 5 2 T 10 2' fill='none' stroke='%23d93f7e' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.pdf-hl-rect.pdf-style-wavy.epub-color-purple {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='4' viewBox='0 0 10 4'%3E%3Cpath d='M0 3 Q 2.5 0, 5 2 T 10 2' fill='none' stroke='%238c48db' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.pdf-hl-rect.pdf-style-box {
+  background-color: var(--ann-box);
+  border: 1.5px solid var(--ann-stroke);
+  border-radius: 4px;
+}
+
+.pdf-ann-active .pdf-hl-rect,
+.pdf-area-box.pdf-ann-active {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ann-stroke) 38%, transparent);
+}
+
+.pdf-note-dot {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background-color: var(--ann-stroke);
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.pdf-area-box {
+  position: absolute;
+  pointer-events: auto;
+  border: 2px solid var(--ann-stroke);
+  background-color: var(--ann-box);
+  border-radius: 6px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: box-shadow 140ms ease;
+}
+
+.pdf-area-preview {
+  position: absolute;
+  pointer-events: none;
+  border: 2px dashed var(--ann-stroke);
+  background-color: var(--ann-box);
+  border-radius: 6px;
+  z-index: 20;
+}
+
+.pdf-page-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  z-index: 5;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.9);
+  background-color: rgba(15, 23, 42, 0.52);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.pdf-page-shell:hover .pdf-page-badge {
+  opacity: 1;
+}
