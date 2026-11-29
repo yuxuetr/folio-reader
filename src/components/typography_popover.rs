@@ -5,6 +5,7 @@
 use dioxus::prelude::*;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant, button_class};
+use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::label::Label;
 use crate::components::ui::native_select::{NativeSelect, NativeSelectOption, NativeSelectSize};
 use crate::components::ui::overlay::{OverlayAlign, OverlaySide};
@@ -14,7 +15,7 @@ use crate::components::ui::separator::Separator;
 use crate::components::ui::slider::Slider;
 use crate::components::ui::textarea::{Textarea, TextareaSize};
 use crate::components::ui::utils::UiDensity;
-use crate::prefs::{ReaderFont, ReaderTextAlign, ReaderTheme, RenderMode};
+use crate::prefs::{CodeFont, ReaderFont, ReaderTextAlign, ReaderTheme, RenderMode};
 use crate::state::use_reader_state;
 
 #[component]
@@ -132,6 +133,57 @@ pub fn TypographyPopover() -> Element {
                     value: "mono",
                     selected: prefs.font_family == ReaderFont::Mono,
                     "等宽 / Mono（技术读物）"
+                  }
+                }
+              }
+
+              // Code block font family selector (Monaco, SF Mono, Menlo, JetBrains Mono, Fira Code, or Custom)
+              div { class: "flex flex-col gap-1.5",
+                Label { class: "text-xs text-muted-foreground", "代码字体" }
+                NativeSelect {
+                  size: NativeSelectSize::Sm,
+                  on_value_change: move |val: String| {
+                    state.update_prefs(|p| p.code_font = CodeFont::from_key(&val));
+                  },
+                  NativeSelectOption {
+                    value: "sf_mono",
+                    selected: prefs.code_font == CodeFont::SfMono,
+                    "SF Mono（系统默认）"
+                  }
+                  NativeSelectOption {
+                    value: "monaco",
+                    selected: prefs.code_font == CodeFont::Monaco,
+                    "Monaco（macOS 经典）"
+                  }
+                  NativeSelectOption {
+                    value: "menlo",
+                    selected: prefs.code_font == CodeFont::Menlo,
+                    "Menlo"
+                  }
+                  NativeSelectOption {
+                    value: "jetbrains_mono",
+                    selected: prefs.code_font == CodeFont::JetBrainsMono,
+                    "JetBrains Mono"
+                  }
+                  NativeSelectOption {
+                    value: "fira_code",
+                    selected: prefs.code_font == CodeFont::FiraCode,
+                    "Fira Code"
+                  }
+                  NativeSelectOption {
+                    value: "custom",
+                    selected: prefs.code_font == CodeFont::Custom,
+                    "自定义系统字体…"
+                  }
+                }
+                if prefs.code_font == CodeFont::Custom {
+                  Input {
+                    size: InputSize::Sm,
+                    placeholder: "输入字体名，如 Monaco / Maple Mono / Iosevka",
+                    value: "{prefs.custom_code_font}",
+                    class: "font-mono text-xs",
+                    on_value_change: move |val: String| state.mutate_prefs(|p| p.custom_code_font = val),
+                    onblur: move |_| state.persist_prefs(),
                   }
                 }
               }

@@ -86,6 +86,42 @@ impl ReaderFont {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum CodeFont {
+  #[default]
+  SfMono,
+  Monaco,
+  Menlo,
+  JetBrainsMono,
+  FiraCode,
+  Custom,
+}
+
+impl CodeFont {
+  pub fn css_value(self) -> &'static str {
+    match self {
+      Self::SfMono => r#""SF Mono", ui-monospace, Menlo, Monaco, monospace"#,
+      Self::Monaco => r#""Monaco", "SF Mono", Menlo, ui-monospace, monospace"#,
+      Self::Menlo => r#""Menlo", "SF Mono", Monaco, ui-monospace, monospace"#,
+      Self::JetBrainsMono => r#""JetBrains Mono", "SF Mono", Menlo, Monaco, monospace"#,
+      Self::FiraCode => r#""Fira Code", "SF Mono", Menlo, Monaco, monospace"#,
+      Self::Custom => r#""SF Mono", ui-monospace, Menlo, Monaco, monospace"#,
+    }
+  }
+
+  pub fn from_key(key: &str) -> Self {
+    match key {
+      "monaco" => Self::Monaco,
+      "menlo" => Self::Menlo,
+      "jetbrains_mono" => Self::JetBrainsMono,
+      "fira_code" => Self::FiraCode,
+      "custom" => Self::Custom,
+      _ => Self::SfMono,
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum ReaderTextAlign {
   #[default]
   Justify,
@@ -114,6 +150,8 @@ pub struct ReaderPrefs {
   pub theme: ReaderTheme,
   pub render_mode: RenderMode,
   pub code_highlight: bool,
+  pub code_font: CodeFont,
+  pub custom_code_font: String,
   pub font_family: ReaderFont,
   pub font_size_px: f64,
   pub line_height: f64,
@@ -134,6 +172,8 @@ impl Default for ReaderPrefs {
       theme: ReaderTheme::Light,
       render_mode: RenderMode::Reflowed,
       code_highlight: true,
+      code_font: CodeFont::SfMono,
+      custom_code_font: String::new(),
       font_family: ReaderFont::Serif,
       font_size_px: 18.0,
       line_height: 1.75,
@@ -151,6 +191,22 @@ impl Default for ReaderPrefs {
 }
 
 impl ReaderPrefs {
+  /// Returns the effective CSS `font-family` stack for code blocks and inline code.
+  pub fn code_font_css(&self) -> String {
+    if self.code_font == CodeFont::Custom {
+      let cleaned: String = self
+        .custom_code_font
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | ';' | '{' | '}' | '\n' | '\r' | '\\'))
+        .collect();
+      let trimmed = cleaned.trim();
+      if !trimmed.is_empty() {
+        return format!(r#""{trimmed}", "SF Mono", Menlo, Monaco, ui-monospace, monospace"#);
+      }
+    }
+    self.code_font.css_value().to_string()
+  }
+
   /// Returns the preferred starting directory for the native EPUB file picker.
   pub fn preferred_open_dir(&self) -> Option<PathBuf> {
     if let Some(ref dir) = self.last_open_dir {
@@ -270,6 +326,8 @@ mod tests {
       theme: ReaderTheme::Sepia,
       render_mode: RenderMode::OriginalCss,
       code_highlight: false,
+      code_font: CodeFont::Monaco,
+      custom_code_font: "Maple Mono".to_string(),
       text_indent_em: 2.0,
       paragraph_spacing_em: 1.4,
       letter_spacing_em: 0.04,
@@ -283,6 +341,31 @@ mod tests {
     assert_eq!(loaded, prefs);
 
     let _ = fs::remove_file(&path);
+  }
+
+  #[test]
+  fn code_font_css_supports_monaco_and_sanitizes_custom_names() {
+    let monaco = ReaderPrefs {
+      code_font: CodeFont::Monaco,
+      ..ReaderPrefs::default()
+    };
+    assert!(monaco.code_font_css().starts_with(r#""Monaco""#));
+
+    let custom = ReaderPrefs {
+      code_font: CodeFont::Custom,
+      custom_code_font: r#" "Monaco"; color: red; "#.to_string(),
+      ..ReaderPrefs::default()
+    };
+    let css = custom.code_font_css();
+    assert!(css.starts_with(r#""Monaco color: red""#), "{css}");
+    assert!(!css.contains(';'));
+
+    let blank_custom = ReaderPrefs {
+      code_font: CodeFont::Custom,
+      custom_code_font: "   ".to_string(),
+      ..ReaderPrefs::default()
+    };
+    assert_eq!(blank_custom.code_font_css(), CodeFont::SfMono.css_value());
   }
 
   #[test]

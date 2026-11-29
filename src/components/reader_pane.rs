@@ -17,7 +17,7 @@ use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::textarea::{Textarea, TextareaSize};
 use crate::epub::EPUB_ASSET_PREFIX;
 use crate::epub::css_scope::scope_css;
-use crate::prefs::RenderMode;
+use crate::prefs::{CodeFont, RenderMode};
 use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
 
 const READER_BRIDGE_JS: &str = include_str!("../../assets/reader_bridge.js");
@@ -305,6 +305,7 @@ pub fn ReaderPane() -> Element {
 
   let prefs = state.prefs.read().clone();
   let font_css = prefs.font_family.css_value();
+  let code_font_css = prefs.code_font_css();
   let font_size = prefs.font_size_px;
   let line_height = prefs.line_height;
   let max_width = prefs.max_width_px;
@@ -313,6 +314,7 @@ pub fn ReaderPane() -> Element {
   let letter_spacing = prefs.letter_spacing_em;
   let text_align = prefs.text_align.css_value();
   let original_css_mode = prefs.render_mode == RenderMode::OriginalCss;
+  let custom_code_font_override = prefs.code_font != CodeFont::SfMono;
   let custom_scoped_css = if prefs.custom_css.trim().is_empty() {
     String::new()
   } else {
@@ -320,9 +322,10 @@ pub fn ReaderPane() -> Element {
   };
 
   let body_class = format!(
-    "epub-chapter-body mx-auto{}{}",
+    "epub-chapter-body mx-auto{}{}{}",
     if original_css_mode { " epub-original-css" } else { "" },
-    if prefs.code_highlight { "" } else { " epub-no-syntax" }
+    if prefs.code_highlight { "" } else { " epub-no-syntax" },
+    if custom_code_font_override { " epub-code-font-override" } else { "" }
   );
 
   let tool_mode = (state.active_tool)();
@@ -332,7 +335,7 @@ pub fn ReaderPane() -> Element {
   };
 
   let body_style = format!(
-    "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px; --epub-para-spacing: {para_spacing}em; --epub-text-indent: {text_indent}em; --epub-letter-spacing: {letter_spacing}em; --epub-text-align: {text_align};"
+    "font-family: {font_css}; font-size: {font_size}px; line-height: {line_height}; max-width: {max_width}px; --epub-code-font: {code_font_css}; --epub-para-spacing: {para_spacing}em; --epub-text-indent: {text_indent}em; --epub-letter-spacing: {letter_spacing}em; --epub-text-align: {text_align};"
   );
 
   // Helper closure to create a text annotation from current selection.
