@@ -18,6 +18,7 @@ use crate::state::{ReaderState, SharedBookHandle};
 
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const READER_CSS: Asset = asset!("/assets/reader.css");
+const FOLIO_LOGO: Asset = asset!("/assets/logo.svg");
 
 fn main() {
   #[cfg(target_os = "macos")]
@@ -129,6 +130,7 @@ fn App() -> Element {
   ReaderState::provide(initial_book, shared_book);
 
   rsx! {
+    document::Link { rel: "icon", r#type: "image/svg+xml", href: FOLIO_LOGO }
     document::Stylesheet { href: TAILWIND_CSS }
     document::Stylesheet { href: READER_CSS }
     AppShell {}

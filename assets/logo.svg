@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Folio EPUB Reader Logo">
+  <defs>
+    <!-- Warm archival paper background tile -->
+    <linearGradient id="paperTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCF9F2"/>
+      <stop offset="55%" stop-color="#F5ECDC"/>
+      <stop offset="100%" stop-color="#E7D8BE"/>
+    </linearGradient>
+
+    <!-- Subtle warm radial glow behind open book -->
+    <radialGradient id="tileGlow" cx="50%" cy="44%" r="54%">
+      <stop offset="0%" stop-color="#FFFDF8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#E7D8BE" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Espresso walnut hardcover binding -->
+    <linearGradient id="bookCover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4A3A2E"/>
+      <stop offset="100%" stop-color="#251C16"/>
+    </linearGradient>
+
+    <!-- Left open page -->
+    <linearGradient id="leftPage" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="80%" stop-color="#FAF4E8"/>
+      <stop offset="100%" stop-color="#E3D6BF"/>
+    </linearGradient>
+
+    <!-- Right open page -->
+    <linearGradient id="rightPage" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E5D8C1"/>
+      <stop offset="18%" stop-color="#FAF4E8"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- Mac Preview signature yellow highlight -->
+    <linearGradient id="previewYellow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFE54F"/>
+      <stop offset="100%" stop-color="#FFC914"/>
+    </linearGradient>
+
+    <!-- Silk ribbon bookmark -->
+    <linearGradient id="ribbonRed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F2674B"/>
+      <stop offset="100%" stop-color="#D4412A"/>
+    </linearGradient>
+
+    <!-- Soft book drop shadow -->
+    <filter id="bookShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#3A2B1D" flood-opacity="0.22"/>
+    </filter>
+
+    <!-- Soft ribbon shadow -->
+    <filter id="ribbonShadow" x="-30%" y="-15%" width="160%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#2A1C12" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Outer macOS-style squircle tile -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#paperTile)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#tileGlow)"/>
+  <!-- Inner specular border for tactile stationery feel -->
+  <rect x="18" y="18" width="476" height="476" rx="106" fill="none" stroke="#FFFFFF" stroke-opacity="0.76" stroke-width="4"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#D7C5A5" stroke-opacity="0.92" stroke-width="3"/>
+
+  <!-- Open Folio Book -->
+  <g filter="url(#bookShadow)">
+    <!-- Hardcover backing with subtle bottom spine cradle -->
+    <path d="M96 124 H416 C429.2 124 440 134.8 440 148 V372 C440 385.2 429.2 396 416 396 H276 C268 396 263 402 256 402 C249 402 244 396 236 396 H96 C82.8 396 72 385.2 72 372 V148 C72 134.8 82.8 124 96 124 Z" fill="url(#bookCover)"/>
+
+    <!-- Lower stacked page edges -->
+    <path d="M88 144 H238 C248 144 256 151 256 161 V380 C249 371 238 367 222 367 H95 C91.1 367 88 363.9 88 360 Z" fill="#DDD0B9"/>
+    <path d="M424 144 H274 C264 144 256 151 256 161 V380 C263 371 274 367 290 367 H417 C420.9 367 424 363.9 424 360 Z" fill="#E3D7C2"/>
+
+    <!-- Left Page (gentle organic arch toward spine) -->
+    <path d="M94 138 C142 134 198 134 232 139 C246 141 256 149 256 162 V372 C249 362 238 357 222 357 H102 C97.6 357 94 353.4 94 349 Z" fill="url(#leftPage)"/>
+
+    <!-- Right Page (gentle organic arch toward spine) -->
+    <path d="M418 138 C370 134 314 134 280 139 C266 141 256 149 256 162 V372 C263 362 274 357 290 357 H410 C414.4 357 418 353.4 418 349 Z" fill="url(#rightPage)"/>
+
+    <!-- Spine gutter subtle crease -->
+    <line x1="256" y1="158" x2="256" y2="372" stroke="#B5A284" stroke-opacity="0.58" stroke-width="2"/>
+
+    <!-- Silk bookmark ribbon draped cleanly over top-right page rim -->
+    <g filter="url(#ribbonShadow)">
+      <path d="M278 124 H316 V218 L297 201 L278 218 Z" fill="url(#ribbonRed)"/>
+      <path d="M278 124 H316 V136 H278 Z" fill="#9E2B17" fill-opacity="0.32"/>
+    </g>
+
+    <!-- Left Page Typography + Signature Mac Preview Yellow Highlight -->
+    <!-- Chapter kicker line -->
+    <rect x="122" y="172" width="54" height="9" rx="4.5" fill="#B9AA92"/>
+
+    <!-- Hero Yellow Highlighter Band (2 lines) -->
+    <rect x="115" y="198" width="120" height="27" rx="7.5" fill="url(#previewYellow)"/>
+    <rect x="115" y="236" width="96" height="27" rx="7.5" fill="url(#previewYellow)"/>
+
+    <!-- Crisp dark espresso ink over highlight -->
+    <rect x="124" y="207" width="102" height="9" rx="4.5" fill="#3B2E22"/>
+    <rect x="124" y="245" width="78" height="9" rx="4.5" fill="#3B2E22"/>
+
+    <!-- Calm body lines below highlight -->
+    <rect x="122" y="284" width="106" height="9" rx="4.5" fill="#C6B8A1"/>
+    <rect x="122" y="310" width="84" height="9" rx="4.5" fill="#C6B8A1"/>
+
+    <!-- Right Page Typography + Wavy Underline & Mint Accent -->
+    <rect x="282" y="244" width="108" height="9" rx="4.5" fill="#C6B8A1"/>
+    <rect x="282" y="272" width="102" height="9" rx="4.5" fill="#524334"/>
+    <!-- Signature Mac Preview Blue Wavy Underline -->
+    <path d="M282 292 Q288 286 294 292 T306 292 T318 292 T330 292 T342 292 T354 292 T366 292 T378 292 T386 292"
+          fill="none" stroke="#3B82F6" stroke-width="4.5" stroke-linecap="round"/>
+
+    <!-- Subtle Mac Preview Green Highlight Pill -->
+    <rect x="280" y="308" width="78" height="21" rx="6.5" fill="#6EE7B7" fill-opacity="0.54"/>
+    <rect x="287" y="314" width="64" height="9" rx="4.5" fill="#3B2E22" fill-opacity="0.84"/>
+  </g>
+</svg>

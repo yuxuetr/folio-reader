@@ -30,6 +30,8 @@ use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::utils::UiDensity;
 use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
 
+const FOLIO_LOGO: Asset = asset!("/assets/logo.svg");
+
 fn open_epub_dialog(state: ReaderState) {
   let mut dialog = rfd::FileDialog::new().add_filter("EPUB 电子书", &["epub", "EPUB"]);
   if let Some(dir) = state.prefs.read().preferred_open_dir() {
@@ -111,6 +113,17 @@ pub fn AppShell() -> Element {
         // Top macOS-style Workstation Navbar
         Navbar { class: "h-12 min-h-12 shrink-0 px-3 gap-2",
           NavbarStart { class: "min-w-0 gap-1.5",
+            div {
+              class: "flex shrink-0 items-center gap-1.5 pr-1 select-none",
+              title: "Folio — EPUB Reader",
+              img {
+                src: FOLIO_LOGO,
+                alt: "Folio",
+                class: "size-6 shrink-0 rounded-md",
+              }
+              span { class: "hidden lg:inline text-xs font-semibold tracking-tight text-foreground", "Folio" }
+            }
+            Separator { orientation: SeparatorOrientation::Vertical, class: "h-4" }
             Button {
               size: ButtonSize::Xs,
               variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },

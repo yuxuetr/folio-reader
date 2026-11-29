@@ -1,11 +1,19 @@
-# Folio (`folio-reader`)
+<p align="center">
+  <img src="assets/logo.svg" alt="Folio EPUB Reader Logo" width="120" height="120" />
+</p>
 
-[English](README.md) · **简体中文**
+<h1 align="center">Folio (<code>folio-reader</code>)</h1>
 
-[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust)](https://www.rust-lang.org/)
-[![Dioxus](https://img.shields.io/badge/Dioxus-0.7%20Desktop-2563eb)](https://dioxuslabs.com/)
-[![dioxus-shadcn](https://img.shields.io/badge/UI-dioxus--shadcn%200.8-18181b)](https://github.com/dioxuspress/dioxus-ui)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust" alt="Rust" /></a>
+  <a href="https://dioxuslabs.com/"><img src="https://img.shields.io/badge/Dioxus-0.7%20Desktop-2563eb" alt="Dioxus" /></a>
+  <a href="https://github.com/dioxuspress/dioxus-ui"><img src="https://img.shields.io/badge/UI-dioxus--shadcn%200.8-18181b" alt="dioxus-shadcn" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e.svg" alt="License: MIT" /></a>
+</p>
 
 **Folio** 是一款以 macOS 为优先目标、使用 **Rust + Dioxus 0.7 Desktop** 开发的深度阅读与批注 EPUB 电子书阅读器。它内置原生 EPUB 2/3 解析引擎、**macOS 预览（Preview）经典五色标注体系**、零依赖代码块语法高亮、精排/原书样式双渲染模式，并通过 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui)（`dxui` 源码拷贝模式）构建三栏桌面工作台，同时作为组件库实战双向优化的试验场。
 

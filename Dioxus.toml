@@ -7,3 +7,10 @@ title = "Folio — EPUB Reader"
 
 [desktop]
 title = "Folio — EPUB Reader"
+
+[bundle]
+identifier = "com.yuxuetr.folio-reader"
+publisher = "yuxuetr"
+category = "Reference"
+short_description = "A macOS-first Rust EPUB reader with Mac Preview 5-color annotations"
+icon = ["assets/icon.icns", "assets/icon.png"]
