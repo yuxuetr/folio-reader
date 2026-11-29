@@ -4,6 +4,7 @@ mod epub;
 mod prefs;
 mod state;
 
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use dioxus::desktop::wry::http::Response;
@@ -12,6 +13,7 @@ use dioxus::prelude::*;
 
 use crate::components::app_shell::AppShell;
 use crate::epub::{EPUB_ASSET_PREFIX, EpubBook};
+use crate::prefs::PrefsStore;
 use crate::state::{ReaderState, SharedBookHandle};
 
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
@@ -64,10 +66,19 @@ fn reexec_without_polluted_dyld() {
 #[component]
 fn App() -> Element {
   let initial_book = use_hook(|| {
+    let saved_prefs = PrefsStore::default_location().load();
+    if let Some(ref last_path) = saved_prefs.last_book_path {
+      let path = Path::new(last_path);
+      if path.exists()
+        && let Ok(book) = EpubBook::from_path(path)
+      {
+        return book;
+      }
+    }
     EpubBook::demo_book().unwrap_or_else(|_| EpubBook {
       metadata: crate::epub::BookMetadata {
         id: "empty-book".to_string(),
-        title: "EPUB Reader".to_string(),
+        title: "Folio".to_string(),
         authors: Vec::new(),
         language: "zh-CN".to_string(),
         cover_href: None,

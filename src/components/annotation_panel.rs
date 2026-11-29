@@ -296,6 +296,29 @@ pub fn AnnotationPanel() -> Element {
                               size: ButtonSize::Xs,
                               variant: ButtonVariant::Ghost,
                               onclick: {
+                                let excerpt_copy = excerpt.clone();
+                                let note_copy = note_text.clone();
+                                let ch_copy = chapter_label.clone();
+                                move |_| {
+                                  let md_quote = if note_copy.trim().is_empty() {
+                                    format!("> {excerpt_copy}\n> — {ch_copy}")
+                                  } else {
+                                    format!("> {excerpt_copy}\n> — {ch_copy}\n\n批注：{note_copy}")
+                                  };
+                                  let json_str = serde_json::to_string(&md_quote)
+                                    .unwrap_or_else(|_| "\"\"".to_string());
+                                  let _ = document::eval(&format!(
+                                    "if (navigator.clipboard) navigator.clipboard.writeText({json_str});"
+                                  ));
+                                  state.notify("已复制 Markdown 摘录");
+                                }
+                              },
+                              "复制"
+                            }
+                            Button {
+                              size: ButtonSize::Xs,
+                              variant: ButtonVariant::Ghost,
+                              onclick: {
                                 let id = ann_id.clone();
                                 move |_| state.jump_to_annotation(&id)
                               },

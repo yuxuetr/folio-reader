@@ -3,6 +3,8 @@
 //! + ResizablePanelGroup (TOC | ReaderPane | AnnotationPanel)
 //! + Full-book Search Dialog + Status Toast.
 
+use std::path::Path;
+
 use dioxus::prelude::*;
 
 use crate::annotation::{HighlightColor, TextAnnotationStyle};
@@ -10,20 +12,33 @@ use crate::components::annotation_panel::AnnotationPanel;
 use crate::components::reader_pane::ReaderPane;
 use crate::components::toc_sidebar::TocSidebar;
 use crate::components::typography_popover::TypographyPopover;
-use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant, button_class};
 use crate::components::ui::density::DensityProvider;
 use crate::components::ui::dialog::{Dialog, DialogContent, DialogOverlay, DialogTitle};
+use crate::components::ui::dropdown::{
+  Dropdown, DropdownContent, DropdownItem, DropdownLabel, DropdownSeparator, DropdownTrigger,
+};
 use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::kbd::{Kbd, KbdSize};
 use crate::components::ui::navbar::{Navbar, NavbarCenter, NavbarEnd, NavbarStart};
+use crate::components::ui::overlay::{OverlayAlign, OverlaySide};
 use crate::components::ui::resizable::{
   ResizableHandle, ResizablePanel, ResizablePanelGroup, ResizablePanelState, resizable_resize_pair,
 };
 use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::utils::UiDensity;
-use crate::epub::EpubBook;
-use crate::state::{ReaderToolMode, use_reader_state};
+use crate::state::{ReaderState, ReaderToolMode, use_reader_state};
+
+fn open_epub_dialog(state: ReaderState) {
+  let mut dialog = rfd::FileDialog::new().add_filter("EPUB 电子书", &["epub", "EPUB"]);
+  if let Some(dir) = state.prefs.read().preferred_open_dir() {
+    dialog = dialog.set_directory(dir);
+  }
+  if let Some(path) = dialog.pick_file() {
+    state.open_book_from_path(&path);
+  }
+}
 
 #[component]
 pub fn AppShell() -> Element {
@@ -42,6 +57,7 @@ pub fn AppShell() -> Element {
   let center_w = (100.0 - left_w - right_w).max(35.0);
 
   let book_title = state.book.read().metadata.title.clone();
+  let recent_books = state.prefs.read().recent_books.clone();
   let search_hits = if (state.command_open)() {
     state.book.read().search(&search_text.read(), 25)
   } else {
@@ -54,63 +70,97 @@ pub fn AppShell() -> Element {
     DensityProvider { density: UiDensity::Compact,
       div {
         class: "flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground {theme_class}",
-      onkeydown: move |evt: KeyboardEvent| {
-        let key_str = evt.key().to_string();
-        if (evt.modifiers().meta() || evt.modifiers().ctrl()) && key_str.eq_ignore_ascii_case("k") {
-          evt.prevent_default();
-          state.command_open.set(!(state.command_open)());
-        } else if key_str == "Escape" && (state.active_tool)() == ReaderToolMode::AreaBox {
-          state.active_tool.set(ReaderToolMode::Select);
-        }
-      },
+        onkeydown: move |evt: KeyboardEvent| {
+          let key_str = evt.key().to_string();
+          let mod_key = evt.modifiers().meta() || evt.modifiers().ctrl();
+          if mod_key && key_str.eq_ignore_ascii_case("k") {
+            evt.prevent_default();
+            state.command_open.set(!(state.command_open)());
+          } else if mod_key && key_str.eq_ignore_ascii_case("o") {
+            evt.prevent_default();
+            open_epub_dialog(state);
+          } else if mod_key && key_str == "[" {
+            evt.prevent_default();
+            let idx = (state.chapter_index)();
+            if idx > 0 {
+              state.go_to_chapter(idx - 1, None);
+            }
+          } else if mod_key && key_str == "]" {
+            evt.prevent_default();
+            let idx = (state.chapter_index)();
+            let total = state.book.read().chapters.len();
+            if idx + 1 < total {
+              state.go_to_chapter(idx + 1, None);
+            }
+          } else if mod_key && matches!(key_str.as_str(), "1" | "2" | "3" | "4" | "5") {
+            evt.prevent_default();
+            let picked = match key_str.as_str() {
+              "1" => HighlightColor::Yellow,
+              "2" => HighlightColor::Green,
+              "3" => HighlightColor::Blue,
+              "4" => HighlightColor::Pink,
+              _ => HighlightColor::Purple,
+            };
+            state.default_color.set(picked);
+            state.notify(format!("已切换标注色：{}", picked.label_full()));
+          } else if key_str == "Escape" && (state.active_tool)() == ReaderToolMode::AreaBox {
+            state.active_tool.set(ReaderToolMode::Select);
+          }
+        },
 
-      // Top macOS-style Workstation Navbar
-      Navbar { class: "h-12 min-h-12 shrink-0 px-3 gap-2",
-        NavbarStart { class: "min-w-0 gap-1.5",
-          Button {
-            size: ButtonSize::Xs,
-            variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
-            onclick: move |_| state.show_toc.set(!show_toc),
-            "目录"
-          }
-          Button {
-            size: ButtonSize::Xs,
-            variant: ButtonVariant::Outline,
-            onclick: move |_| {
-              let mut dialog = rfd::FileDialog::new()
-                .add_filter("EPUB 电子书", &["epub", "EPUB"]);
-              if let Some(dir) = state.prefs.read().preferred_open_dir() {
-                dialog = dialog.set_directory(dir);
+        // Top macOS-style Workstation Navbar
+        Navbar { class: "h-12 min-h-12 shrink-0 px-3 gap-2",
+          NavbarStart { class: "min-w-0 gap-1.5",
+            Button {
+              size: ButtonSize::Xs,
+              variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
+              onclick: move |_| state.show_toc.set(!show_toc),
+              "目录"
+            }
+            Button {
+              size: ButtonSize::Xs,
+              variant: ButtonVariant::Outline,
+              onclick: move |_| open_epub_dialog(state),
+              "打开 EPUB"
+            }
+            Dropdown {
+              DropdownTrigger {
+                class: button_class(ButtonVariant::Ghost, ButtonSize::Xs, UiDensity::Compact, "gap-1"),
+                "书架 ▾"
               }
-              if let Some(path) = dialog.pick_file() {
-                if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
-                  let dir_str = parent.to_string();
-                  state.update_prefs(|p| p.last_open_dir = Some(dir_str));
+              DropdownContent {
+                side: OverlaySide::Bottom,
+                align: OverlayAlign::Start,
+                class: "w-64",
+                if !recent_books.is_empty() {
+                  DropdownLabel { "最近阅读" }
+                  for recent in recent_books.iter() {
+                    {
+                      let r_path = recent.path.clone();
+                      let r_title = recent.title.clone();
+                      rsx! {
+                        DropdownItem {
+                          key: "recent-{r_path}",
+                          class: "truncate",
+                          onclick: move |_| state.open_book_from_path(Path::new(&r_path)),
+                          span { class: "truncate", "{r_title}" }
+                        }
+                      }
+                    }
+                  }
+                  DropdownSeparator {}
                 }
-                match EpubBook::from_path(&path) {
-                  Ok(book) => state.load_book(book),
-                  Err(err) => state.notify(format!("打开 EPUB 失败：{err}")),
+                DropdownItem {
+                  onclick: move |_| state.load_demo_book(),
+                  "内置示例书（Folio Demo）"
                 }
               }
-            },
-            "打开 EPUB"
+            }
+            Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4" }
+            span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
+              "{book_title}"
+            }
           }
-          Button {
-            size: ButtonSize::Xs,
-            variant: ButtonVariant::Ghost,
-            onclick: move |_| {
-              match EpubBook::demo_book() {
-                Ok(book) => state.load_book(book),
-                Err(err) => state.notify(format!("加载示例书失败：{err}")),
-              }
-            },
-            "示例书"
-          }
-          Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4" }
-          span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
-            "{book_title}"
-          }
-        }
 
         // Center Annotation Workstation Bar: Mode + Mac Preview 5 Colors + 4 Text Styles
         NavbarCenter { class: "gap-1.5",

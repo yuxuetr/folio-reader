@@ -101,6 +101,13 @@ impl ReaderTextAlign {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentBook {
+  pub title: String,
+  pub authors: String,
+  pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderPrefs {
@@ -117,6 +124,8 @@ pub struct ReaderPrefs {
   pub text_align: ReaderTextAlign,
   pub custom_css: String,
   pub last_open_dir: Option<String>,
+  pub last_book_path: Option<String>,
+  pub recent_books: Vec<RecentBook>,
 }
 
 impl Default for ReaderPrefs {
@@ -135,6 +144,8 @@ impl Default for ReaderPrefs {
       text_align: ReaderTextAlign::Justify,
       custom_css: String::new(),
       last_open_dir: None,
+      last_book_path: None,
+      recent_books: Vec::new(),
     }
   }
 }
@@ -156,11 +167,30 @@ impl ReaderPrefs {
     Some(home)
   }
 
-  /// Resets typography & render preferences while keeping `last_open_dir`.
+  /// Records a recently opened local EPUB at the front of the list (max 10 entries).
+  pub fn record_recent_book(&mut self, title: String, authors: String, path: String) {
+    self.last_book_path = Some(path.clone());
+    self.recent_books.retain(|b| b.path != path);
+    self.recent_books.insert(
+      0,
+      RecentBook {
+        title,
+        authors,
+        path,
+      },
+    );
+    self.recent_books.truncate(10);
+  }
+
+  /// Resets typography & render preferences while keeping directory & recent history.
   pub fn reset_typography(&mut self) {
     let saved_dir = self.last_open_dir.clone();
+    let saved_last = self.last_book_path.clone();
+    let saved_recent = self.recent_books.clone();
     *self = Self {
       last_open_dir: saved_dir,
+      last_book_path: saved_last,
+      recent_books: saved_recent,
       ..Self::default()
     };
   }
@@ -251,5 +281,21 @@ mod tests {
     assert_eq!(loaded, prefs);
 
     let _ = fs::remove_file(&path);
+  }
+
+  #[test]
+  fn recent_books_deduplicates_and_caps_at_ten() {
+    let mut prefs = ReaderPrefs::default();
+    for i in 0..12 {
+      prefs.record_recent_book(format!("Book {i}"), "Author".to_string(), format!("/books/{i}.epub"));
+    }
+    assert_eq!(prefs.recent_books.len(), 10);
+    assert_eq!(prefs.recent_books[0].title, "Book 11");
+    assert_eq!(prefs.last_book_path.as_deref(), Some("/books/11.epub"));
+
+    // Re-opening an older book moves it to the top without duplicating.
+    prefs.record_recent_book("Book 5".to_string(), "Author".to_string(), "/books/5.epub".to_string());
+    assert_eq!(prefs.recent_books.len(), 10);
+    assert_eq!(prefs.recent_books[0].title, "Book 5");
   }
 }

@@ -1,6 +1,8 @@
 //! Shared reactive state for the EPUB reader workstation.
 
+use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use dioxus::prelude::*;
 
@@ -32,6 +34,7 @@ pub struct ReaderState {
   pub prefs: Signal<ReaderPrefs>,
   pub selected_annotation_id: Signal<Option<String>>,
   pub status_banner: Signal<Option<String>>,
+  pub toast_seq: Signal<u64>,
   pub command_open: Signal<bool>,
   pub show_toc: Signal<bool>,
   pub show_inspector: Signal<bool>,
@@ -69,6 +72,7 @@ impl ReaderState {
       prefs: use_signal(|| initial_prefs),
       selected_annotation_id: use_signal(|| None),
       status_banner: use_signal(|| None),
+      toast_seq: use_signal(|| 0),
       command_open: use_signal(|| false),
       show_toc: use_signal(|| true),
       show_inspector: use_signal(|| true),
@@ -100,6 +104,33 @@ impl ReaderState {
   pub fn persist_prefs(self) {
     let snapshot = self.prefs.read().clone();
     let _ = self.prefs_store.read().save(&snapshot);
+  }
+
+  pub fn open_book_from_path(self, path: &Path) {
+    if let Some(parent) = path.parent().and_then(|p| p.to_str()) {
+      let dir_str = parent.to_string();
+      self.update_prefs(|p| p.last_open_dir = Some(dir_str));
+    }
+    match EpubBook::from_path(path) {
+      Ok(book) => {
+        let title = book.metadata.title.clone();
+        let authors = book.metadata.authors.join(", ");
+        let path_str = path.to_string_lossy().to_string();
+        self.update_prefs(|p| p.record_recent_book(title, authors, path_str));
+        self.load_book(book);
+      }
+      Err(err) => self.notify(format!("打开 EPUB 失败：{err}")),
+    }
+  }
+
+  pub fn load_demo_book(self) {
+    match EpubBook::demo_book() {
+      Ok(book) => {
+        self.update_prefs(|p| p.last_book_path = None);
+        self.load_book(book);
+      }
+      Err(err) => self.notify(format!("加载示例书失败：{err}")),
+    }
   }
 
   pub fn load_book(mut self, new_book: EpubBook) {
@@ -225,7 +256,15 @@ impl ReaderState {
   }
 
   pub fn notify(mut self, msg: impl Into<String>) {
+    let next_seq = (self.toast_seq)().wrapping_add(1);
+    self.toast_seq.set(next_seq);
     self.status_banner.set(Some(msg.into()));
+    spawn(async move {
+      tokio::time::sleep(Duration::from_secs(3)).await;
+      if (self.toast_seq)() == next_seq {
+        self.status_banner.set(None);
+      }
+    });
   }
 }
 
