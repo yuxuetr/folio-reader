@@ -301,7 +301,9 @@ fn parse_epub_source(mut source: ArchiveSource<'_>) -> Result<EpubBook, EpubErro
       .unwrap_or_else(|| "Untitled Book".to_string());
   }
 
-  let book_id = compute_book_fingerprint(&identifier, &title, chapters.len(), source.size_hint());
+  let book_id = compute_book_fingerprint(&identifier, &title, &chapters);
+  let legacy_id = compute_legacy_book_fingerprint(&identifier, &title, chapters.len(), source.size_hint());
+  let legacy_id = (legacy_id != book_id).then_some(legacy_id);
   let _ = manifest.values().map(|m| &m.properties);
 
   // Build resource backing: disk-backed ZIP/Dir books load media lazily on demand
@@ -348,6 +350,7 @@ fn parse_epub_source(mut source: ArchiveSource<'_>) -> Result<EpubBook, EpubErro
   Ok(EpubBook {
     metadata: BookMetadata {
       id: book_id,
+      legacy_id,
       title,
       authors,
       language,
@@ -619,13 +622,35 @@ pub(crate) fn read_dir_entry_bytes(root: &Path, normalized: &str) -> Result<Vec<
   }
 }
 
-fn compute_book_fingerprint(
+fn compute_book_fingerprint(identifier: &str, title: &str, chapters: &[SpineChapter]) -> String {
+  // Deterministic 64-bit FNV-1a hash independent of filesystem path or ZIP compression
+  // so ZIP `.epub` and Apple Books unpacked `.epub` directories share the same ID.
+  let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+  let prime: u64 = 0x0100_0000_01b3;
+  let feed = |h: &mut u64, data: &[u8]| {
+    for &b in data {
+      *h ^= u64::from(b);
+      *h = h.wrapping_mul(prime);
+    }
+  };
+  feed(&mut hash, identifier.as_bytes());
+  feed(&mut hash, b"|");
+  feed(&mut hash, title.as_bytes());
+  feed(&mut hash, b"|");
+  feed(&mut hash, &chapters.len().to_le_bytes());
+  for ch in chapters {
+    feed(&mut hash, b"|");
+    feed(&mut hash, ch.href.as_bytes());
+  }
+  format!("book-{hash:016x}")
+}
+
+fn compute_legacy_book_fingerprint(
   identifier: &str,
   title: &str,
   chapter_count: usize,
   archive_len: usize,
 ) -> String {
-  // Deterministic 64-bit FNV-1a hash so annotation files stay stable across restarts.
   let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
   let prime: u64 = 0x0100_0000_01b3;
   let feed = |h: &mut u64, data: &[u8]| {

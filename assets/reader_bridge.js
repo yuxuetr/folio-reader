@@ -14,6 +14,7 @@
     textAnnotations: [],
     areaAnnotations: [],
     activeId: null,
+    pendingScrollAnnId: null,
     emit: null,
     observer: null,
     drag: null,
@@ -120,21 +121,90 @@
     return null;
   }
 
+  function wrapSlicesForAnnotation(slices, ann) {
+    let lastMark = null;
+    // Wrap in reverse slice order when splitting within the same Text node,
+    // or forward when each slice belongs to a distinct Text node.
+    for (let i = slices.length - 1; i >= 0; i--) {
+      const slice = slices[i];
+      let target = slice.node;
+      if (slice.localEnd < target.nodeValue.length) {
+        target.splitText(slice.localEnd);
+      }
+      if (slice.localStart > 0) {
+        target = target.splitText(slice.localStart);
+      }
+      const mark = document.createElement("mark");
+      mark.className = `epub-mark epub-style-${ann.style} epub-color-${ann.color}${
+        state.activeId === ann.id ? " epub-active" : ""
+      }`;
+      mark.dataset.annId = ann.id;
+      target.parentNode.insertBefore(mark, target);
+      mark.appendChild(target);
+      if (i === slices.length - 1) {
+        lastMark = mark;
+      }
+    }
+
+    if (lastMark && ann.note && ann.note.trim().length > 0) {
+      const pin = document.createElement("span");
+      pin.className = `epub-note-pin epub-color-${ann.color}`;
+      pin.dataset.annId = ann.id;
+      pin.title = ann.note;
+      pin.textContent = "注";
+      lastMark.after(pin);
+    }
+  }
+
   function applyTextAnnotations() {
     const body = getBody();
     if (!body) return;
     clearMarks(body);
     if (!state.textAnnotations.length) return;
 
-    // Sort descending by start so splitting earlier nodes doesn't invalidate later spans,
-    // and re-walk per annotation to handle overlapping highlights safely.
-    const sorted = [...state.textAnnotations].sort(
-      (a, b) => (a.start_offset || 0) - (b.start_offset || 0),
-    );
+    const initial = collectTextNodes(body);
+    const resolved = [];
+    for (const ann of state.textAnnotations) {
+      const span = resolveAnnotationSpan(initial.fullText, ann);
+      if (span && span.end > span.start) {
+        resolved.push({ ann, start: span.start, end: span.end });
+      }
+    }
+    if (!resolved.length) return;
 
-    for (const ann of sorted) {
+    resolved.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    let hasOverlap = false;
+    for (let i = 1; i < resolved.length; i++) {
+      if (resolved[i].start < resolved[i - 1].end) {
+        hasOverlap = true;
+        break;
+      }
+    }
+
+    if (!hasOverlap) {
+      // Fast O(N + M) path: apply from the end of the document backwards so splitting
+      // later Text nodes never invalidates earlier entries in `initial.nodes`.
+      for (let i = resolved.length - 1; i >= 0; i--) {
+        const { ann, start, end } = resolved[i];
+        const slices = [];
+        for (const entry of initial.nodes) {
+          if (entry.end <= start || entry.start >= end) continue;
+          const localStart = Math.max(0, start - entry.start);
+          const localEnd = Math.min(entry.node.nodeValue.length, end - entry.start);
+          if (localEnd > localStart) {
+            slices.push({ node: entry.node, localStart, localEnd });
+          }
+        }
+        wrapSlicesForAnnotation(slices, ann);
+      }
+      return;
+    }
+
+    // Fallback for overlapping highlights: re-walk DOM per annotation so nested marks stay valid.
+    for (const item of resolved) {
       const { nodes, fullText } = collectTextNodes(body);
-      const span = resolveAnnotationSpan(fullText, ann);
+      const span = resolveAnnotationSpan(fullText, item.ann);
       if (!span || span.end <= span.start) continue;
 
       const slices = [];
@@ -146,35 +216,20 @@
           slices.push({ node: entry.node, localStart, localEnd });
         }
       }
-
-      let lastMark = null;
-      for (const slice of slices) {
-        let target = slice.node;
-        if (slice.localEnd < target.nodeValue.length) {
-          target.splitText(slice.localEnd);
-        }
-        if (slice.localStart > 0) {
-          target = target.splitText(slice.localStart);
-        }
-        const mark = document.createElement("mark");
-        mark.className = `epub-mark epub-style-${ann.style} epub-color-${ann.color}${
-          state.activeId === ann.id ? " epub-active" : ""
-        }`;
-        mark.dataset.annId = ann.id;
-        target.parentNode.insertBefore(mark, target);
-        mark.appendChild(target);
-        lastMark = mark;
-      }
-
-      if (lastMark && ann.note && ann.note.trim().length > 0) {
-        const pin = document.createElement("span");
-        pin.className = `epub-note-pin epub-color-${ann.color}`;
-        pin.dataset.annId = ann.id;
-        pin.title = ann.note;
-        pin.textContent = "注";
-        lastMark.after(pin);
-      }
+      wrapSlicesForAnnotation(slices, item.ann);
     }
+  }
+
+  function updateActiveClass(activeId) {
+    state.activeId = activeId || null;
+    const stage = getStage();
+    if (!stage) return;
+    stage.querySelectorAll(".epub-active").forEach((el) => el.classList.remove("epub-active"));
+    if (!state.activeId) return;
+    const escaped = CSS.escape(state.activeId);
+    stage.querySelectorAll(`[data-ann-id="${escaped}"]`).forEach((el) => {
+      el.classList.add("epub-active");
+    });
   }
 
   function renderAreaBoxes() {
@@ -458,10 +513,9 @@
       const stage = getStage();
       if (stage) stage.dataset.tool = state.tool;
     },
-    syncAnnotations(textList, areaList, activeId) {
+    syncAnnotations(textList, areaList) {
       state.textAnnotations = Array.isArray(textList) ? textList : [];
       state.areaAnnotations = Array.isArray(areaList) ? areaList : [];
-      state.activeId = activeId || null;
       applyTextAnnotations();
       renderAreaBoxes();
       const body = getBody();
@@ -469,6 +523,17 @@
         state.observer = new ResizeObserver(() => renderAreaBoxes());
         state.observer.observe(body);
       }
+      if (state.pendingScrollAnnId) {
+        const targetId = state.pendingScrollAnnId;
+        const stage = getStage();
+        if (stage && stage.querySelector(`[data-ann-id="${CSS.escape(targetId)}"]`)) {
+          state.pendingScrollAnnId = null;
+          this.scrollToAnnotation(targetId);
+        }
+      }
+    },
+    setActiveAnnotation(id) {
+      updateActiveClass(id);
     },
     clearSelection() {
       const sel = window.getSelection();
@@ -487,7 +552,12 @@
       const stage = getStage();
       if (!stage || !id) return;
       const el = stage.querySelector(`[data-ann-id="${CSS.escape(id)}"]`);
-      if (!el) return;
+      if (!el) {
+        // Defer until the next `syncAnnotations` finishes painting after a chapter change.
+        state.pendingScrollAnnId = id;
+        return;
+      }
+      state.pendingScrollAnnId = null;
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       el.classList.remove("epub-flash");
       void el.offsetWidth;

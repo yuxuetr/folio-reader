@@ -62,6 +62,8 @@ impl From<roxmltree::Error> for EpubError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookMetadata {
   pub id: String,
+  /// Pre-v0.2 archive-length-based ID kept solely for transparent annotation migration.
+  pub legacy_id: Option<String>,
   pub title: String,
   pub authors: Vec<String>,
   pub language: String,
@@ -188,6 +190,7 @@ impl EpubBook {
     Self {
       metadata: BookMetadata {
         id: "empty-book".to_string(),
+        legacy_id: None,
         title: "Folio".to_string(),
         authors: Vec::new(),
         language: "zh-CN".to_string(),
@@ -800,5 +803,81 @@ mod tests {
     assert!(img.bytes.starts_with(b"<svg"));
 
     let _ = fs::remove_file(&epub_path);
+  }
+
+  #[test]
+  fn book_id_is_stable_across_zip_and_moved_apple_books_dirs() {
+    let base = std::env::temp_dir().join(format!("folio-stable-id-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+
+    let dir_a = base.join("a.epub");
+    let dir_b = base.join("much-longer-folder-name-moved.epub");
+    for dir in [&dir_a, &dir_b] {
+      fs::create_dir_all(dir.join("META-INF")).unwrap();
+      fs::create_dir_all(dir.join("OEBPS/Text")).unwrap();
+      fs::write(
+        dir.join("META-INF/container.xml"),
+        r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+      )
+      .unwrap();
+      fs::write(
+        dir.join("OEBPS/content.opf"),
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Stable ID Book</dc:title>
+            <dc:identifier>urn:isbn:9780000000001</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine><itemref idref="c1"/></spine>
+        </package>"#,
+      )
+      .unwrap();
+      fs::write(
+        dir.join("OEBPS/Text/ch1.xhtml"),
+        "<html><body><p>Hello</p></body></html>",
+      )
+      .unwrap();
+    }
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+      let mut zip = ZipWriter::new(&mut cursor);
+      let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+      zip.start_file("META-INF/container.xml", opts).unwrap();
+      zip
+        .write_all(br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#)
+        .unwrap();
+      zip.start_file("OEBPS/content.opf", opts).unwrap();
+      zip
+        .write_all(
+          br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Stable ID Book</dc:title>
+              <dc:identifier>urn:isbn:9780000000001</dc:identifier>
+            </metadata>
+            <manifest>
+              <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+            </manifest>
+            <spine><itemref idref="c1"/></spine>
+          </package>"#,
+        )
+        .unwrap();
+      zip.start_file("OEBPS/Text/ch1.xhtml", opts).unwrap();
+      zip
+        .write_all(b"<html><body><p>Hello</p></body></html>")
+        .unwrap();
+      zip.finish().unwrap();
+    }
+
+    let book_a = EpubBook::from_path(&dir_a).unwrap();
+    let book_b = EpubBook::from_path(&dir_b).unwrap();
+    let book_zip = EpubBook::from_bytes(&cursor.into_inner()).unwrap();
+
+    assert_eq!(book_a.metadata.id, book_b.metadata.id);
+    assert_eq!(book_a.metadata.id, book_zip.metadata.id);
+
+    let _ = fs::remove_dir_all(&base);
   }
 }

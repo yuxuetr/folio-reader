@@ -199,7 +199,8 @@ pub fn ReaderPane() -> Element {
     ));
   });
 
-  // Re-apply chapter highlights & area boxes whenever chapter, annotations, or selection changes.
+  // Re-apply chapter highlights & area boxes only when chapter or annotations change
+  // (active selection toggles are handled independently without rebuilding `<mark>` DOM).
   use_effect(move || {
     let chapter_idx = (state.chapter_index)();
     let chapter_href = state
@@ -210,7 +211,6 @@ pub fn ReaderPane() -> Element {
       .map(|c| c.href.clone())
       .unwrap_or_default();
     let annotations = state.annotations.read();
-    let active_id = state.selected_annotation_id.read().clone();
 
     let mut text_items = Vec::new();
     let mut area_items = Vec::new();
@@ -259,10 +259,18 @@ pub fn ReaderPane() -> Element {
 
     let text_json = serde_json::to_string(&text_items).unwrap_or_else(|_| "[]".to_string());
     let area_json = serde_json::to_string(&area_items).unwrap_or_else(|_| "[]".to_string());
-    let active_json = serde_json::to_string(&active_id).unwrap_or_else(|_| "null".to_string());
 
     let _ = document::eval(&format!(
-      "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.syncAnnotations({text_json}, {area_json}, {active_json}); }});"
+      "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.syncAnnotations({text_json}, {area_json}); }});"
+    ));
+  });
+
+  // Lightweight active highlight class toggle without tearing down chapter marks.
+  use_effect(move || {
+    let active_id = state.selected_annotation_id.read().clone();
+    let active_json = serde_json::to_string(&active_id).unwrap_or_else(|_| "null".to_string());
+    let _ = document::eval(&format!(
+      "if (window.__epubReader) window.__epubReader.setActiveAnnotation({active_json});"
     ));
   });
 
@@ -276,13 +284,13 @@ pub fn ReaderPane() -> Element {
     ));
   });
 
-  // Scroll & pulse target annotation when jumped to from the right inspector.
+  // Scroll & pulse target annotation when jumped to from the inspector or search modal.
   use_effect(move || {
     let target = (state.scroll_to_annotation)();
     if let Some(id) = target {
       let id_json = serde_json::to_string(&id).unwrap_or_else(|_| "null".to_string());
       let _ = document::eval(&format!(
-        "setTimeout(() => {{ if (window.__epubReader) window.__epubReader.scrollToAnnotation({id_json}); }}, 60);"
+        "requestAnimationFrame(() => {{ if (window.__epubReader) window.__epubReader.scrollToAnnotation({id_json}); }});"
       ));
       state.scroll_to_annotation.set(None);
     }

@@ -518,12 +518,44 @@ fn decode_entity(entity: &str) -> Option<String> {
     "gt" => Some(">".to_string()),
     "quot" => Some("\"".to_string()),
     "apos" => Some("'".to_string()),
-    "nbsp" => Some(" ".to_string()),
+    "nbsp" | "ensp" | "emsp" | "thinsp" => Some(" ".to_string()),
+    "shy" | "zwj" | "zwnj" => Some(String::new()),
     "mdash" => Some("\u{2014}".to_string()),
     "ndash" => Some("\u{2013}".to_string()),
     "hellip" => Some("\u{2026}".to_string()),
     "ldquo" => Some("\u{201C}".to_string()),
     "rdquo" => Some("\u{201D}".to_string()),
+    "lsquo" => Some("\u{2018}".to_string()),
+    "rsquo" => Some("\u{2019}".to_string()),
+    "sbquo" => Some("\u{201A}".to_string()),
+    "bdquo" => Some("\u{201E}".to_string()),
+    "laquo" => Some("\u{00AB}".to_string()),
+    "raquo" => Some("\u{00BB}".to_string()),
+    "copy" => Some("\u{00A9}".to_string()),
+    "reg" => Some("\u{00AE}".to_string()),
+    "trade" => Some("\u{2122}".to_string()),
+    "deg" => Some("\u{00B0}".to_string()),
+    "plusmn" => Some("\u{00B1}".to_string()),
+    "times" => Some("\u{00D7}".to_string()),
+    "divide" => Some("\u{00F7}".to_string()),
+    "middot" => Some("\u{00B7}".to_string()),
+    "bull" => Some("\u{2022}".to_string()),
+    "sect" => Some("\u{00A7}".to_string()),
+    "para" => Some("\u{00B6}".to_string()),
+    "larr" => Some("\u{2190}".to_string()),
+    "uarr" => Some("\u{2191}".to_string()),
+    "rarr" => Some("\u{2192}".to_string()),
+    "darr" => Some("\u{2193}".to_string()),
+    "harr" => Some("\u{2194}".to_string()),
+    "le" => Some("\u{2264}".to_string()),
+    "ge" => Some("\u{2265}".to_string()),
+    "ne" => Some("\u{2260}".to_string()),
+    "asymp" => Some("\u{2248}".to_string()),
+    "infin" => Some("\u{221E}".to_string()),
+    "euro" => Some("\u{20AC}".to_string()),
+    "pound" => Some("\u{00A3}".to_string()),
+    "yen" => Some("\u{00A5}".to_string()),
+    "cent" => Some("\u{00A2}".to_string()),
     other if other.starts_with("#x") || other.starts_with("#X") => {
       u32::from_str_radix(&other[2..], 16)
         .ok()
@@ -606,5 +638,11 @@ mod tests {
     let prepared = prepare_chapter_html(raw, "ch1.xhtml", "/epub-res");
     assert!(prepared.html.contains(r#"<div class="spacer"></div>"#));
     assert!(prepared.html.contains("Visible text"));
+  }
+
+  #[test]
+  fn decodes_extended_typography_html_entities() {
+    let decoded = decode_basic_entities("Rust&rsquo;s &lsquo;ownership&rsquo; &rarr; O(n &times; m) &copy; 2026&trade;");
+    assert_eq!(decoded, "Rust’s ‘ownership’ → O(n × m) © 2026™");
   }
 }

@@ -69,8 +69,34 @@ impl AnnotationStore {
     self.base_dir.join(format!("{safe_id}.json"))
   }
 
+  /// Loads persisted annotations for a book, checking `legacy_book_id` (pre-v0.2 ID)
+  /// and legacy `~/.local/share/epub-reader/annotations` if the primary file is absent.
+  pub fn load_with_legacy(
+    &self,
+    book_id: &str,
+    legacy_book_id: Option<&str>,
+    book_title: &str,
+  ) -> io::Result<BookAnnotationFile> {
+    if let Some(mut loaded) = self.try_load_single(book_id)? {
+      loaded.book_id = book_id.to_string();
+      return Ok(loaded);
+    }
+    if let Some(legacy_id) = legacy_book_id
+      && let Some(mut loaded) = self.try_load_single(legacy_id)?
+    {
+      loaded.book_id = book_id.to_string();
+      return Ok(loaded);
+    }
+    Ok(BookAnnotationFile::empty(book_id, book_title))
+  }
+
   /// Loads persisted annotations for a book, returning an empty container if not yet saved.
+  #[cfg(test)]
   pub fn load(&self, book_id: &str, book_title: &str) -> io::Result<BookAnnotationFile> {
+    self.load_with_legacy(book_id, None, book_title)
+  }
+
+  fn try_load_single(&self, book_id: &str) -> io::Result<Option<BookAnnotationFile>> {
     let path = self.book_path(book_id);
     let effective = if path.exists() {
       path
@@ -87,11 +113,12 @@ impl AnnotationStore {
         });
       match legacy {
         Some(p) if p.exists() => p,
-        _ => return Ok(BookAnnotationFile::empty(book_id, book_title)),
+        _ => return Ok(None),
       }
     };
     let raw = fs::read_to_string(&effective)?;
     serde_json::from_str::<BookAnnotationFile>(&raw)
+      .map(Some)
       .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
   }
 
@@ -222,6 +249,25 @@ mod tests {
     assert!(md.contains("波浪线"));
     assert!(md.contains("区域框选"));
     assert!(md.contains("重点复习此架构图"));
+
+    let _ = fs::remove_dir_all(&temp_dir);
+  }
+
+  #[test]
+  fn load_with_legacy_migrates_pre_v02_book_id() {
+    let temp_dir = env::temp_dir().join(format!("folio-legacy-id-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    let store = AnnotationStore::with_dir(temp_dir.clone());
+
+    let mut legacy = BookAnnotationFile::empty("book-old-legacy", "Legacy Book");
+    legacy.last_chapter_index = 3;
+    store.save(&legacy).expect("save legacy");
+
+    let migrated = store
+      .load_with_legacy("book-new-stable", Some("book-old-legacy"), "Legacy Book")
+      .expect("load with legacy");
+    assert_eq!(migrated.book_id, "book-new-stable");
+    assert_eq!(migrated.last_chapter_index, 3);
 
     let _ = fs::remove_dir_all(&temp_dir);
   }

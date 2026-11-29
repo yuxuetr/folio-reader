@@ -56,7 +56,11 @@ impl ReaderState {
     let initial_prefs = prefs_store.load();
 
     let loaded = store
-      .load(&initial_book.metadata.id, &initial_book.metadata.title)
+      .load_with_legacy(
+        &initial_book.metadata.id,
+        initial_book.metadata.legacy_id.as_deref(),
+        &initial_book.metadata.title,
+      )
       .unwrap_or_else(|_| {
         BookAnnotationFile::empty(&initial_book.metadata.id, &initial_book.metadata.title)
       });
@@ -163,7 +167,11 @@ impl ReaderState {
     let loaded = self
       .store
       .read()
-      .load(&new_book.metadata.id, &new_book.metadata.title)
+      .load_with_legacy(
+        &new_book.metadata.id,
+        new_book.metadata.legacy_id.as_deref(),
+        &new_book.metadata.title,
+      )
       .unwrap_or_else(|_| {
         BookAnnotationFile::empty(&new_book.metadata.id, &new_book.metadata.title)
       });
