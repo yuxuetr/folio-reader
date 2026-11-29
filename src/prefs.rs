@@ -65,21 +65,23 @@ pub enum ReaderFont {
 }
 
 impl ReaderFont {
+  pub const ALL: [Self; 4] = [Self::Serif, Self::Sans, Self::Kai, Self::Mono];
+
+  pub fn label_zh(self) -> &'static str {
+    match self {
+      Self::Serif => "宋体 / Serif",
+      Self::Sans => "苹方 / Sans",
+      Self::Kai => "楷体 / Kai",
+      Self::Mono => "等宽 / Mono",
+    }
+  }
+
   pub fn css_value(self) -> &'static str {
     match self {
       Self::Serif => r#""Songti SC", "Noto Serif CJK SC", "Iowan Old Style", Georgia, serif"#,
       Self::Sans => r#"-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif"#,
       Self::Kai => r#""Kaiti SC", "STKaiti", "LXGW WenKai", "Iowan Old Style", serif"#,
-      Self::Mono => r#""SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace"#,
-    }
-  }
-
-  pub fn from_key(key: &str) -> Self {
-    match key {
-      "sans" => Self::Sans,
-      "kai" => Self::Kai,
-      "mono" => Self::Mono,
-      _ => Self::Serif,
+      Self::Mono => r#"ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace"#,
     }
   }
 }
@@ -97,25 +99,34 @@ pub enum CodeFont {
 }
 
 impl CodeFont {
-  pub fn css_value(self) -> &'static str {
+  pub const ALL: [Self; 6] = [
+    Self::SfMono,
+    Self::Monaco,
+    Self::Menlo,
+    Self::JetBrainsMono,
+    Self::FiraCode,
+    Self::Custom,
+  ];
+
+  pub fn label_zh(self) -> &'static str {
     match self {
-      Self::SfMono => r#""SF Mono", ui-monospace, Menlo, Monaco, monospace"#,
-      Self::Monaco => r#""Monaco", "SF Mono", Menlo, ui-monospace, monospace"#,
-      Self::Menlo => r#""Menlo", "SF Mono", Monaco, ui-monospace, monospace"#,
-      Self::JetBrainsMono => r#""JetBrains Mono", "SF Mono", Menlo, Monaco, monospace"#,
-      Self::FiraCode => r#""Fira Code", "SF Mono", Menlo, Monaco, monospace"#,
-      Self::Custom => r#""SF Mono", ui-monospace, Menlo, Monaco, monospace"#,
+      Self::SfMono => "SF Mono",
+      Self::Monaco => "Monaco",
+      Self::Menlo => "Menlo",
+      Self::JetBrainsMono => "JetBrains Mono",
+      Self::FiraCode => "Fira Code",
+      Self::Custom => "自定义…",
     }
   }
 
-  pub fn from_key(key: &str) -> Self {
-    match key {
-      "monaco" => Self::Monaco,
-      "menlo" => Self::Menlo,
-      "jetbrains_mono" => Self::JetBrainsMono,
-      "fira_code" => Self::FiraCode,
-      "custom" => Self::Custom,
-      _ => Self::SfMono,
+  pub fn css_value(self) -> &'static str {
+    match self {
+      Self::SfMono => r#"ui-monospace, "SF Mono", Menlo, Monaco, monospace"#,
+      Self::Monaco => r#"Monaco, "Monaco", Menlo, ui-monospace, monospace"#,
+      Self::Menlo => r#"Menlo, "Menlo", Monaco, ui-monospace, monospace"#,
+      Self::JetBrainsMono => r#""JetBrains Mono", "JetBrainsMono Nerd Font", Monaco, ui-monospace, monospace"#,
+      Self::FiraCode => r#""Fira Code", "FiraCode Nerd Font", Monaco, ui-monospace, monospace"#,
+      Self::Custom => r#"ui-monospace, "SF Mono", Menlo, Monaco, monospace"#,
     }
   }
 }
@@ -209,7 +220,7 @@ impl ReaderPrefs {
         .collect();
       let trimmed = cleaned.trim();
       if !trimmed.is_empty() {
-        return format!(r#""{trimmed}", "SF Mono", Menlo, Monaco, ui-monospace, monospace"#);
+        return format!(r#""{trimmed}", {trimmed}, ui-monospace, Menlo, Monaco, monospace"#);
       }
     }
     self.code_font.css_value().to_string()
@@ -365,7 +376,7 @@ mod tests {
       code_font: CodeFont::Monaco,
       ..ReaderPrefs::default()
     };
-    assert!(monaco.code_font_css().starts_with(r#""Monaco""#));
+    assert!(monaco.code_font_css().starts_with("Monaco,"));
 
     let custom = ReaderPrefs {
       code_font: CodeFont::Custom,

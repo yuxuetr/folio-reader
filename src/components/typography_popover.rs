@@ -7,8 +7,7 @@ use dioxus::prelude::*;
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant, button_class};
 use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::label::Label;
-use crate::components::ui::native_select::{NativeSelect, NativeSelectOption, NativeSelectSize};
-use crate::components::ui::overlay::{OverlayAlign, OverlaySide};
+use crate::components::ui::overlay::{DismissBehavior, OverlayAlign, OverlaySide};
 use crate::components::ui::popover::{Popover, PopoverContent, PopoverTrigger};
 use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
 use crate::components::ui::separator::Separator;
@@ -22,6 +21,7 @@ use crate::state::use_reader_state;
 pub fn TypographyPopover() -> Element {
   let state = use_reader_state();
   let prefs = state.prefs.read().clone();
+  let code_font_preview_css = prefs.code_font_css();
   let mut show_custom_css = use_signal(|| !prefs.custom_css.trim().is_empty());
 
   rsx! {
@@ -34,6 +34,11 @@ pub fn TypographyPopover() -> Element {
         side: OverlaySide::Bottom,
         align: OverlayAlign::End,
         side_offset: 6,
+        dismiss: DismissBehavior {
+          escape_key: true,
+          outside_pointer: true,
+          focus_outside: false,
+        },
         class: "w-80 p-0 shadow-lg",
         ScrollArea { class: "max-h-[78vh]",
           ScrollAreaViewport { class: "p-4",
@@ -106,74 +111,48 @@ pub fn TypographyPopover() -> Element {
 
               Separator {}
 
-              // Font family selector (RFC 0083 NativeSelectSize::Sm)
+              // Font family selector (direct button grid — avoids macOS WKWebView <select> dismiss glitches)
               div { class: "flex flex-col gap-1.5",
                 Label { class: "text-xs text-muted-foreground", "正文字体" }
-                NativeSelect {
-                  size: NativeSelectSize::Sm,
-                  on_value_change: move |val: String| {
-                    state.update_prefs(|p| p.font_family = ReaderFont::from_key(&val));
-                  },
-                  NativeSelectOption {
-                    value: "serif",
-                    selected: prefs.font_family == ReaderFont::Serif,
-                    "宋体 / Serif（经典书籍）"
-                  }
-                  NativeSelectOption {
-                    value: "sans",
-                    selected: prefs.font_family == ReaderFont::Sans,
-                    "苹方 / Sans（现代清晰）"
-                  }
-                  NativeSelectOption {
-                    value: "kai",
-                    selected: prefs.font_family == ReaderFont::Kai,
-                    "楷体 / Kai（温润文学）"
-                  }
-                  NativeSelectOption {
-                    value: "mono",
-                    selected: prefs.font_family == ReaderFont::Mono,
-                    "等宽 / Mono（技术读物）"
+                div { class: "grid grid-cols-2 gap-1.5",
+                  for font in ReaderFont::ALL {
+                    Button {
+                      key: "body-font-{font.label_zh()}",
+                      size: ButtonSize::Xs,
+                      variant: if prefs.font_family == font {
+                        ButtonVariant::Primary
+                      } else {
+                        ButtonVariant::Outline
+                      },
+                      onclick: move |_| state.update_prefs(|p| p.font_family = font),
+                      "{font.label_zh()}"
+                    }
                   }
                 }
               }
 
-              // Code block font family selector (Monaco, SF Mono, Menlo, JetBrains Mono, Fira Code, or Custom)
+              // Code block font family selector with live glyph preview
               div { class: "flex flex-col gap-1.5",
-                Label { class: "text-xs text-muted-foreground", "代码字体" }
-                NativeSelect {
-                  size: NativeSelectSize::Sm,
-                  on_value_change: move |val: String| {
-                    state.update_prefs(|p| p.code_font = CodeFont::from_key(&val));
-                  },
-                  NativeSelectOption {
-                    value: "sf_mono",
-                    selected: prefs.code_font == CodeFont::SfMono,
-                    "SF Mono（系统默认）"
-                  }
-                  NativeSelectOption {
-                    value: "monaco",
-                    selected: prefs.code_font == CodeFont::Monaco,
-                    "Monaco（macOS 经典）"
-                  }
-                  NativeSelectOption {
-                    value: "menlo",
-                    selected: prefs.code_font == CodeFont::Menlo,
-                    "Menlo"
-                  }
-                  NativeSelectOption {
-                    value: "jetbrains_mono",
-                    selected: prefs.code_font == CodeFont::JetBrainsMono,
-                    "JetBrains Mono"
-                  }
-                  NativeSelectOption {
-                    value: "fira_code",
-                    selected: prefs.code_font == CodeFont::FiraCode,
-                    "Fira Code"
-                  }
-                  NativeSelectOption {
-                    value: "custom",
-                    selected: prefs.code_font == CodeFont::Custom,
-                    "自定义系统字体…"
+                div { class: "flex items-center justify-between",
+                  Label { class: "text-xs text-muted-foreground", "代码字体" }
+                  span { class: "text-[11px] text-muted-foreground", "{prefs.code_font.label_zh()}" }
+                }
+                div { class: "grid grid-cols-2 gap-1.5",
+                  for font in CodeFont::ALL {
+                    Button {
+                      key: "code-font-{font.label_zh()}",
+                      size: ButtonSize::Xs,
+                      variant: if prefs.code_font == font {
+                        ButtonVariant::Primary
+                      } else {
+                        ButtonVariant::Outline
+                      },
+                      onclick: move |_| {
+                        state.update_prefs(|p| p.code_font = font);
+                        state.notify(format!("代码字体：{}", font.label_zh()));
+                      },
+                      "{font.label_zh()}"
+                    }
                   }
                 }
                 if prefs.code_font == CodeFont::Custom {
@@ -184,7 +163,18 @@ pub fn TypographyPopover() -> Element {
                     class: "font-mono text-xs",
                     on_value_change: move |val: String| state.mutate_prefs(|p| p.custom_code_font = val),
                     onblur: move |_| state.persist_prefs(),
+                    onkeydown: move |evt: KeyboardEvent| {
+                      if evt.key().to_string() == "Enter" {
+                        state.persist_prefs();
+                        state.notify("已应用自定义代码字体");
+                      }
+                    },
                   }
+                }
+                div {
+                  class: "truncate rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-[11px] text-foreground",
+                  style: "font-family: {code_font_preview_css};",
+                  "fn main() {{ println!(\"0O 1lI\"); }}"
                 }
               }
 

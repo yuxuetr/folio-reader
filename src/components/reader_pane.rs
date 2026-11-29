@@ -413,6 +413,13 @@ pub fn ReaderPane() -> Element {
   let text_align = prefs.text_align.css_value();
   let original_css_mode = prefs.render_mode == RenderMode::OriginalCss;
   let custom_code_font_override = prefs.code_font != CodeFont::SfMono;
+  let code_font_style_rule = if !original_css_mode || custom_code_font_override {
+    format!(
+      ".epub-chapter-body pre, .epub-chapter-body pre *, .epub-chapter-body code, .epub-chapter-body code *, .epub-chapter-body tt, .epub-chapter-body samp, .epub-chapter-body kbd {{ font-family: {code_font_css} !important; }}"
+    )
+  } else {
+    String::new()
+  };
   let chapter_scoped_css = if original_css_mode {
     book.chapter_scoped_css(chapter_idx)
   } else {
@@ -517,9 +524,12 @@ pub fn ReaderPane() -> Element {
                 span { class: "shrink-0 tabular-nums", "{chapter_idx + 1} / {total_chapters}" }
               }
 
-              // Optional scoped original EPUB chapter CSS + user Custom CSS
+              // Optional scoped original EPUB chapter CSS + explicit code font override + user Custom CSS
               if original_css_mode && !chapter_scoped_css.is_empty() {
                 style { dangerous_inner_html: "{chapter_scoped_css}" }
+              }
+              if !code_font_style_rule.is_empty() {
+                style { dangerous_inner_html: "{code_font_style_rule}" }
               }
               if !custom_scoped_css_str.is_empty() {
                 style { dangerous_inner_html: "{custom_scoped_css_str}" }
