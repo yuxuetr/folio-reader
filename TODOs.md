@@ -13,5 +13,5 @@
 
 ## Phase 3: Full Desktop Workstation UI & Verification
 
-- [ ] **Task 6**: Build three-pane desktop shell (`app_shell.rs`), nested TOC sidebar (`toc_sidebar.rs`), annotation inspector & filter panel (`annotation_panel.rs`), typography/theme popover (`typography_popover.rs`), and native file open/export
+- [x] **Task 6** *(DONE)*: Build three-pane desktop shell (`app_shell.rs`), nested TOC sidebar (`toc_sidebar.rs`), annotation inspector & filter panel (`annotation_panel.rs`), typography/theme popover (`typography_popover.rs`), and native file open/export
 - [ ] **Task 7**: Run full test suite, desktop build verification, `dxui diff` report, and finalize `docs/dioxus-ui-feedback.md`

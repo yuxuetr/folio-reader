@@ -54,6 +54,7 @@ impl AnnotationStore {
     Self { base_dir: base }
   }
 
+  #[cfg(test)]
   pub fn with_dir(base_dir: PathBuf) -> Self {
     Self { base_dir }
   }

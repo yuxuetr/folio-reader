@@ -3,15 +3,88 @@ mod components;
 mod epub;
 mod state;
 
+use std::sync::{Arc, RwLock};
+
+use dioxus::desktop::wry::http::Response;
+use dioxus::desktop::{Config, LogicalSize, WindowBuilder, use_asset_handler};
 use dioxus::prelude::*;
 
+use crate::components::app_shell::AppShell;
+use crate::epub::{EPUB_ASSET_PREFIX, EpubBook};
+use crate::state::{ReaderState, SharedBookHandle};
+
+const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
+const READER_CSS: Asset = asset!("/assets/reader.css");
+
 fn main() {
-  dioxus::launch(App);
+  let window = WindowBuilder::new()
+    .with_title("EPUB Reader · Mac Preview Annotations")
+    .with_inner_size(LogicalSize::new(1360.0, 860.0))
+    .with_min_inner_size(LogicalSize::new(920.0, 620.0));
+
+  let config = Config::new().with_window(window);
+  dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
 }
 
 #[component]
 fn App() -> Element {
+  let initial_book = use_hook(|| {
+    EpubBook::demo_book().unwrap_or_else(|_| EpubBook {
+      metadata: crate::epub::BookMetadata {
+        id: "empty-book".to_string(),
+        title: "EPUB Reader".to_string(),
+        authors: Vec::new(),
+        language: "zh-CN".to_string(),
+        cover_href: None,
+      },
+      toc: Vec::new(),
+      chapters: Vec::new(),
+      resources: std::collections::HashMap::new(),
+    })
+  });
+
+  let shared_book: SharedBookHandle =
+    use_hook(|| Arc::new(RwLock::new(initial_book.clone())));
+
+  // Register custom asset handler so `/epub-res/<archive-path>` serves embedded
+  // EPUB images, SVGs, and fonts directly from memory without extracting to disk.
+  let handler_book = shared_book.clone();
+  let asset_mount = EPUB_ASSET_PREFIX.trim_start_matches('/');
+  use_asset_handler(asset_mount, move |request, responder| {
+    let raw_uri_path = request.uri().path();
+    let prefix_with_slash = format!("/{asset_mount}/");
+    let rel_path = raw_uri_path
+      .strip_prefix(&prefix_with_slash)
+      .or_else(|| raw_uri_path.strip_prefix('/'))
+      .unwrap_or(raw_uri_path);
+
+    let found = handler_book
+      .read()
+      .ok()
+      .and_then(|book| book.resource(rel_path).cloned());
+
+    let response = match found {
+      Some(res) => Response::builder()
+        .status(200)
+        .header("Content-Type", res.mime_type.as_str())
+        .header("Cache-Control", "no-store")
+        .body(res.bytes),
+      None => Response::builder()
+        .status(404)
+        .header("Content-Type", "text/plain")
+        .body(b"EPUB resource not found".to_vec()),
+    };
+
+    if let Ok(resp) = response {
+      responder.respond(resp);
+    }
+  });
+
+  ReaderState::provide(initial_book, shared_book);
+
   rsx! {
-    div { class: "min-h-screen bg-background text-foreground", "EPUB Reader" }
+    document::Stylesheet { href: TAILWIND_CSS }
+    document::Stylesheet { href: READER_CSS }
+    AppShell {}
   }
 }

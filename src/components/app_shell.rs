@@ -1,0 +1,327 @@
+//! Top-level Three-Pane Desktop Workstation Shell:
+//! Navbar (File Open, Demo Book, Tool Mode, Mac Preview 5 Colors, Styles, Search, Typography)
+//! + ResizablePanelGroup (TOC | ReaderPane | AnnotationPanel)
+//! + Full-book Search Dialog + Status Toast.
+
+use dioxus::prelude::*;
+
+use crate::annotation::{HighlightColor, TextAnnotationStyle};
+use crate::components::annotation_panel::AnnotationPanel;
+use crate::components::reader_pane::ReaderPane;
+use crate::components::toc_sidebar::TocSidebar;
+use crate::components::typography_popover::TypographyPopover;
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::density::DensityProvider;
+use crate::components::ui::dialog::{Dialog, DialogContent, DialogOverlay, DialogTitle};
+use crate::components::ui::input::{Input, InputSize};
+use crate::components::ui::kbd::{Kbd, KbdSize};
+use crate::components::ui::navbar::{Navbar, NavbarCenter, NavbarEnd, NavbarStart};
+use crate::components::ui::resizable::{
+  ResizableHandle, ResizablePanel, ResizablePanelGroup, ResizablePanelState, resizable_resize_pair,
+};
+use crate::components::ui::scroll_area::{ScrollArea, ScrollAreaViewport};
+use crate::components::ui::separator::{Separator, SeparatorOrientation};
+use crate::components::ui::utils::UiDensity;
+use crate::epub::EpubBook;
+use crate::state::{ReaderToolMode, use_reader_state};
+
+#[component]
+pub fn AppShell() -> Element {
+  let mut state = use_reader_state();
+  let mut search_text = use_signal(String::new);
+
+  let theme_class = (state.theme)().root_class();
+  let show_toc = (state.show_toc)();
+  let show_inspector = (state.show_inspector)();
+  let tool_mode = (state.active_tool)();
+  let active_color = (state.default_color)();
+  let active_style = (state.default_style)();
+
+  let left_w = if show_toc { (state.left_panel_size)() } else { 0.0 };
+  let right_w = if show_inspector { (state.right_panel_size)() } else { 0.0 };
+  let center_w = (100.0 - left_w - right_w).max(35.0);
+
+  let book_title = state.book.read().metadata.title.clone();
+  let search_hits = if (state.command_open)() {
+    state.book.read().search(&search_text.read(), 25)
+  } else {
+    Vec::new()
+  };
+
+  let status_msg = state.status_banner.read().clone();
+
+  rsx! {
+    DensityProvider { density: UiDensity::Compact,
+      div {
+        class: "flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground {theme_class}",
+      onkeydown: move |evt: KeyboardEvent| {
+        let key_str = evt.key().to_string();
+        if (evt.modifiers().meta() || evt.modifiers().ctrl()) && key_str.eq_ignore_ascii_case("k") {
+          evt.prevent_default();
+          state.command_open.set(!(state.command_open)());
+        } else if key_str == "Escape" && (state.active_tool)() == ReaderToolMode::AreaBox {
+          state.active_tool.set(ReaderToolMode::Select);
+        }
+      },
+
+      // Top macOS-style Workstation Navbar
+      Navbar { class: "h-12 min-h-12 shrink-0 px-3 gap-2",
+        NavbarStart { class: "min-w-0 gap-1.5",
+          Button {
+            size: ButtonSize::Xs,
+            variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
+            onclick: move |_| state.show_toc.set(!show_toc),
+            "目录"
+          }
+          Button {
+            size: ButtonSize::Xs,
+            variant: ButtonVariant::Outline,
+            onclick: move |_| {
+              if let Some(path) = rfd::FileDialog::new()
+                .add_filter("EPUB 电子书", &["epub"])
+                .pick_file()
+              {
+                match EpubBook::from_path(&path) {
+                  Ok(book) => state.load_book(book),
+                  Err(err) => state.notify(format!("打开 EPUB 失败：{err}")),
+                }
+              }
+            },
+            "打开 EPUB"
+          }
+          Button {
+            size: ButtonSize::Xs,
+            variant: ButtonVariant::Ghost,
+            onclick: move |_| {
+              match EpubBook::demo_book() {
+                Ok(book) => state.load_book(book),
+                Err(err) => state.notify(format!("加载示例书失败：{err}")),
+              }
+            },
+            "示例书"
+          }
+          Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4" }
+          span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
+            "{book_title}"
+          }
+        }
+
+        // Center Annotation Workstation Bar: Mode + Mac Preview 5 Colors + 4 Text Styles
+        NavbarCenter { class: "gap-1.5",
+          div { class: "inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5",
+            Button {
+              size: ButtonSize::Xs,
+              variant: if tool_mode == ReaderToolMode::Select {
+                ButtonVariant::Primary
+              } else {
+                ButtonVariant::Ghost
+              },
+              onclick: move |_| state.active_tool.set(ReaderToolMode::Select),
+              "划词标注"
+            }
+            Button {
+              size: ButtonSize::Xs,
+              variant: if tool_mode == ReaderToolMode::AreaBox {
+                ButtonVariant::Primary
+              } else {
+                ButtonVariant::Ghost
+              },
+              onclick: move |_| state.active_tool.set(ReaderToolMode::AreaBox),
+              "区域框选"
+            }
+          }
+
+          Separator { orientation: SeparatorOrientation::Vertical, class: "h-4" }
+
+          // Mac Preview 5-color quick selector
+          div { class: "flex items-center gap-1",
+            for color in HighlightColor::ALL {
+              button {
+                key: "top-{color.as_key()}",
+                r#type: "button",
+                title: "{color.label_full()}",
+                class: format!(
+                  "size-5 rounded-full border-2 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {} {}",
+                  color.swatch_bg_class(),
+                  if active_color == color { "ring-2 ring-foreground ring-offset-1 ring-offset-background" } else { "opacity-80" }
+                ),
+                onclick: move |_| state.default_color.set(color),
+              }
+            }
+          }
+
+          Separator { orientation: SeparatorOrientation::Vertical, class: "hidden h-4 xl:block" }
+
+          // 4 default text annotation style buttons
+          div { class: "hidden items-center gap-0.5 xl:flex",
+            for style in TextAnnotationStyle::ALL {
+              Button {
+                key: "top-style-{style.as_key()}",
+                size: ButtonSize::Xs,
+                variant: if active_style == style {
+                  ButtonVariant::Secondary
+                } else {
+                  ButtonVariant::Ghost
+                },
+                onclick: move |_| {
+                  state.default_style.set(style);
+                  state.active_tool.set(ReaderToolMode::Select);
+                },
+                "{style.label_zh()}"
+              }
+            }
+          }
+        }
+
+        NavbarEnd { class: "gap-1.5",
+          Button {
+            size: ButtonSize::Xs,
+            variant: ButtonVariant::Outline,
+            class: "gap-1.5",
+            onclick: move |_| state.command_open.set(true),
+            "搜索"
+            Kbd { size: KbdSize::Sm, "⌘K" }
+          }
+          TypographyPopover {}
+          Button {
+            size: ButtonSize::Xs,
+            variant: if show_inspector { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
+            onclick: move |_| state.show_inspector.set(!show_inspector),
+            "批注栏"
+          }
+        }
+      }
+
+      // Main 3-Pane Resizable Workstation
+      div { class: "relative flex-1 min-h-0",
+        ResizablePanelGroup { class: "h-full w-full",
+          // Left: TOC Sidebar
+          ResizablePanel {
+            size: left_w,
+            min_size: 14.0,
+            max_size: 34.0,
+            collapsed: !show_toc,
+            TocSidebar {}
+          }
+          if show_toc {
+            ResizableHandle {
+              value: left_w,
+              min: 14.0,
+              max: 34.0,
+              on_resize: move |delta: f64| {
+                let (next_left, _) = resizable_resize_pair(
+                  ResizablePanelState::new((state.left_panel_size)(), 14.0, 34.0),
+                  ResizablePanelState::new(center_w, 35.0, 86.0),
+                  delta,
+                );
+                state.left_panel_size.set(next_left.size);
+              },
+              on_resize_commit: move |committed: f64| {
+                state.left_panel_size.set(committed);
+              },
+            }
+          }
+
+          // Center: EPUB Reading Pane
+          ResizablePanel {
+            size: center_w,
+            min_size: 35.0,
+            max_size: 100.0,
+            ReaderPane {}
+          }
+
+          // Right: Annotation Inspector Panel
+          if show_inspector {
+            ResizableHandle {
+              value: center_w,
+              min: 35.0,
+              max: 86.0,
+              on_resize: move |delta: f64| {
+                let (_, next_right) = resizable_resize_pair(
+                  ResizablePanelState::new(center_w, 35.0, 86.0),
+                  ResizablePanelState::new((state.right_panel_size)(), 18.0, 40.0),
+                  delta,
+                );
+                state.right_panel_size.set(next_right.size);
+              },
+              on_resize_commit: move |_| {},
+            }
+          }
+          ResizablePanel {
+            size: right_w,
+            min_size: 18.0,
+            max_size: 40.0,
+            collapsed: !show_inspector,
+            AnnotationPanel {}
+          }
+        }
+
+        // Subtle floating status notification
+        if let Some(msg) = status_msg {
+          div { class: "fixed bottom-4 right-5 z-50 flex items-center gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md",
+            span { "{msg}" }
+            Button {
+              size: ButtonSize::Xs,
+              variant: ButtonVariant::Ghost,
+              onclick: move |_| state.status_banner.set(None),
+              "×"
+            }
+          }
+        }
+      }
+
+      // Full-Book Search Modal (Cmd+K)
+      Dialog {
+        open: Some((state.command_open)()),
+        on_open_change: move |open: bool| state.command_open.set(open),
+        DialogOverlay {}
+        DialogContent { class: "max-w-lg p-4",
+          div { class: "flex flex-col gap-3",
+            DialogTitle { class: "text-sm font-semibold", "全书正文搜索" }
+            Input {
+              size: InputSize::Sm,
+              placeholder: "输入关键词搜索章节正文…",
+              value: "{search_text}",
+              on_value_change: move |val| search_text.set(val),
+            }
+            ScrollArea { class: "max-h-72",
+              ScrollAreaViewport { class: "flex flex-col gap-1.5 pr-1",
+                if search_text.read().trim().is_empty() {
+                  p { class: "py-6 text-center text-xs text-muted-foreground",
+                    "支持中英文全文检索，点击结果即可跳转对应章节。"
+                  }
+                } else if search_hits.is_empty() {
+                  p { class: "py-6 text-center text-xs text-muted-foreground",
+                    "未找到匹配内容。"
+                  }
+                } else {
+                  for (i, hit) in search_hits.iter().enumerate() {
+                    {
+                      let ch_idx = hit.chapter_index;
+                      let ch_title = hit.chapter_title.clone();
+                      let snippet = hit.snippet.clone();
+                      rsx! {
+                        button {
+                          key: "hit-{i}",
+                          r#type: "button",
+                          class: "flex w-full flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-2 text-left hover:border-border hover:bg-accent/60",
+                          onclick: move |_| {
+                            state.go_to_chapter(ch_idx, None);
+                            state.command_open.set(false);
+                          },
+                          span { class: "text-xs font-medium text-foreground", "{ch_title}" }
+                          span { class: "line-clamp-2 text-[11px] text-muted-foreground", "{snippet}" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    }
+  }
+}

@@ -49,14 +49,6 @@ impl ReaderFont {
     }
   }
 
-  pub fn key(self) -> &'static str {
-    match self {
-      Self::Serif => "serif",
-      Self::Sans => "sans",
-      Self::Mono => "mono",
-    }
-  }
-
   pub fn from_key(key: &str) -> Self {
     match key {
       "sans" => Self::Sans,
