@@ -6,6 +6,7 @@ use std::io::{Cursor, Read};
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
+use super::css_scope::{extract_chapter_css_sources, scope_css};
 use super::sanitize::{normalize_archive_path, prepare_chapter_html, resolve_archive_href};
 use super::{BookMetadata, EpubBook, EpubError, ResourceData, SpineChapter, TocItem};
 
@@ -171,6 +172,27 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
   let mut chapters = Vec::with_capacity(spine_items.len());
   for (index, item) in spine_items.iter().enumerate() {
     let raw_html = read_zip_string(&mut archive, &item.href)?;
+    let (linked_css_paths, inline_css_blocks) = extract_chapter_css_sources(&raw_html, &item.href);
+    let mut scoped_css = String::new();
+    for css_path in linked_css_paths {
+      if let Ok(css_raw) = read_zip_string(&mut archive, &css_path) {
+        scoped_css.push_str(&scope_css(
+          &css_raw,
+          &css_path,
+          EPUB_ASSET_PREFIX,
+          ".epub-chapter-body.epub-original-css",
+        ));
+      }
+    }
+    for block in inline_css_blocks {
+      scoped_css.push_str(&scope_css(
+        &block,
+        &item.href,
+        EPUB_ASSET_PREFIX,
+        ".epub-chapter-body.epub-original-css",
+      ));
+    }
+
     let prepared = prepare_chapter_html(&raw_html, &item.href, EPUB_ASSET_PREFIX);
     let chapter_title = toc_labels
       .get(&item.href)
@@ -184,6 +206,7 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
       title: chapter_title,
       raw_html,
       sanitized_html: prepared.html,
+      scoped_css,
       plain_text: prepared.plain_text,
     });
   }

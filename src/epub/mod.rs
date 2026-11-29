@@ -1,5 +1,6 @@
 //! EPUB book data model, file loading, full-text search, and built-in bilingual demo book.
 
+pub mod css_scope;
 pub mod parser;
 pub mod sanitize;
 
@@ -81,6 +82,7 @@ pub struct SpineChapter {
   pub title: String,
   pub raw_html: String,
   pub sanitized_html: String,
+  pub scoped_css: String,
   pub plain_text: String,
 }
 
