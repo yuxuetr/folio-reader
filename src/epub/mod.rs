@@ -1,6 +1,7 @@
 //! EPUB book data model, file loading, full-text search, and built-in bilingual demo book.
 
 pub mod css_scope;
+pub mod highlight;
 pub mod parser;
 pub mod sanitize;
 
@@ -376,6 +377,19 @@ fn build_demo_epub_bytes() -> Result<Vec<u8>, EpubError> {
       <li><strong>目录树导航解耦（FB-reader-02）</strong>：在 <code>TreeItem</code> 中区分点击箭头展开/折叠与点击标题跳转章节。</li>
       <li><strong>分栏拖拽提交与观察器守卫（FB-reader-03）</strong>：为 <code>ResizableHandle</code> 补齐 <code>on_resize_commit</code> 与 <code>MutationObserver</code> 节点移除短路优化。</li>
     </ol>
+    <p>下面是一个 Rust 示例代码块——代码块已内置零依赖语法高亮，且依然支持在代码中直接划词高亮、加波浪线或添加批注：</p>
+    <pre><code class="language-rust">#[derive(Debug, Clone)]
+pub struct TextAnchor {
+  pub start_offset: usize,
+  pub end_offset: usize,
+  pub exact: String,
+}
+
+pub fn summarize(anchor: &amp;TextAnchor) -&gt; String {
+  // Exact UTF-16 offsets survive font-size &amp; theme changes
+  let len = anchor.end_offset.saturating_sub(anchor.start_offset);
+  format!("{} ({} chars)", anchor.exact, len)
+}</code></pre>
     <p>随时在项目根目录执行 <code>dxui diff</code>，即可查看每一处相对上游模板的精准差异，将验证成熟的改动无缝回迁到 <code>~/arch/dioxus-ui</code>。</p>
   </body>
 </html>"#

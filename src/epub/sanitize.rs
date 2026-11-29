@@ -3,6 +3,8 @@
 
 use std::fmt::Write;
 
+use super::highlight::highlight_pre_blocks;
+
 /// Result of preparing a raw EPUB XHTML chapter for safe rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedChapter {
@@ -314,7 +316,7 @@ pub fn prepare_chapter_html(
   }
 
   PreparedChapter {
-    html: out,
+    html: highlight_pre_blocks(&out),
     plain_text: plain.trim().to_string(),
     heading_title,
   }
