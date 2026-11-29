@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust" alt="Rust" /></a>
   <a href="https://dioxuslabs.com/"><img src="https://img.shields.io/badge/Dioxus-0.7%20Desktop-2563eb" alt="Dioxus" /></a>
-  <a href="https://github.com/dioxuspress/dioxus-ui"><img src="https://img.shields.io/badge/UI-dioxus--shadcn%200.8-18181b" alt="dioxus-shadcn" /></a>
+  <a href="https://github.com/dioxuspress/dioxus-ui"><img src="https://img.shields.io/badge/UI-dioxus--shadcn%200.9-18181b" alt="dioxus-shadcn" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e.svg" alt="License: MIT" /></a>
 </p>
 
@@ -107,6 +107,16 @@ cargo test
 
 > **macOS 提示**：若终端环境设置了 `LD_LIBRARY_PATH=/opt/homebrew/lib`，Folio 会在 `main()` 最早期自动检测并同 PID 原地 `exec` 清理该变量，避免 Apple `ImageIO` / `ShareKit` 误载 Homebrew `libpng`/`libtiff` 引发崩溃，同时完全兼容 `dx serve` 热重载。
 
+### 安装到 macOS `/Applications`
+
+一键构建 Release 版 `Folio.app`（内置原生 macOS 图标与 `.epub` 文档关联）并安装到 `/Applications`：
+
+```bash
+./scripts/install-macos.sh --open
+```
+
+也支持 `--dest ~/Applications`（自定义安装目录）与 `--debug`（快速构建调试版）。
+
 ### 重新编译 Tailwind CSS（可选）
 
 修改 `src/` 中的 Tailwind 类名后，可运行以下命令重编 `assets/tailwind.css`：
@@ -119,16 +129,16 @@ node scripts/build-css.mjs
 
 ## 与 `dioxus-ui` 的双向优化
 
-本项目采用 `dxui 0.8.0` 源码拷贝模式接入 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui)（位于 `src/components/ui/`）。所有在真实桌面阅读器场景中发现的组件缺口与改进均记录在 [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md)，并可通过 `dxui diff` 一键导出回迁补丁：
+本项目采用源码拷贝模式接入 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui)（`0.9.0`，位于 `src/components/ui/`）。在真实桌面阅读器场景中梳理出的 6 项改进（详见 [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md)）已全部被上游 **`dioxus-ui` RFC 0084（`0.9.0`）** 采纳并已同步回本仓库：
 
 | 编号 | 涉及组件 | 改进摘要 | 状态 |
 | --- | --- | --- | --- |
-| `FB-reader-01` | `anchored_overlay`, `popover` | 新增虚拟矩形锚定 `anchor_rect` 与打开态实时重定位（支撑划词悬浮条与批注气泡） | 本地已实现并通过测试 |
-| `FB-reader-02` | `tree` | 独立分支箭头展开按钮 + `toggle_on_select: bool` 解耦目录导航与展开折叠 | 本地已实现并通过测试 |
-| `FB-reader-03` | `resizable` | 补齐 `on_resize_commit` 与 `MutationObserver` `removedNodes` 短路守卫（对齐 RFC 0083） | 本地已实现并通过测试 |
-| `FB-reader-04` | `dxui` CLI | 源码拷贝项目运行 `dxui init` 时应避免在线调用 `cargo metadata` | 已记录 |
-| `FB-reader-05` | CLI 模板 | Rust 1.100 Edition 2024 下部分生成模板存在 `clippy::collapsible_if` | 已记录 |
-| `FB-reader-06` | `class_merge` | 常规样式覆盖降级为 `trace` 日志并跳过同名类无意义覆盖提示 | 本地已实现 |
+| `FB-reader-01` | `anchored_overlay`, `popover` | 新增虚拟矩形锚定 `anchor_rect` 与打开态实时重定位（支撑划词悬浮条与批注气泡） | 已合入 `dioxus-ui 0.9.0`（RFC 0084）并同步 |
+| `FB-reader-02` | `tree` | 独立分支箭头展开按钮 + `toggle_on_select: bool` 解耦目录导航与展开折叠 | 已合入 `dioxus-ui 0.9.0`（RFC 0084）并同步 |
+| `FB-reader-03` | `resizable` | 补齐 `on_resize_commit` 与 `MutationObserver` `removedNodes` 短路守卫（对齐 RFC 0083） | 已合入 `dioxus-ui 0.9.0`（RFC 0084）并同步 |
+| `FB-reader-04` | `dxui` CLI | 源码拷贝项目运行 `dxui init` 时跳过在线 `cargo metadata` | 已合入 `dioxus-ui 0.9.0`（RFC 0084） |
+| `FB-reader-05` | CLI 模板 | 折叠嵌套 `if`/`if let` 消除 Rust 1.100 Edition 2024 `clippy::collapsible_if` | 已合入 `dioxus-ui 0.9.0`（RFC 0084）并同步 |
+| `FB-reader-06` | `class_merge` | 常规样式覆盖降级为 `trace` 日志并跳过同名类无意义覆盖提示 | 已合入 `dioxus-ui 0.9.0`（RFC 0084）并同步 |
 
 ---
 

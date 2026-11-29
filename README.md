@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust" alt="Rust" /></a>
   <a href="https://dioxuslabs.com/"><img src="https://img.shields.io/badge/Dioxus-0.7%20Desktop-2563eb" alt="Dioxus" /></a>
-  <a href="https://github.com/dioxuspress/dioxus-ui"><img src="https://img.shields.io/badge/UI-dioxus--shadcn%200.8-18181b" alt="dioxus-shadcn" /></a>
+  <a href="https://github.com/dioxuspress/dioxus-ui"><img src="https://img.shields.io/badge/UI-dioxus--shadcn%200.9-18181b" alt="dioxus-shadcn" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e.svg" alt="License: MIT" /></a>
 </p>
 
@@ -106,6 +106,16 @@ cargo test
 
 > **Note for macOS developers with `LD_LIBRARY_PATH=/opt/homebrew/lib`**: Folio automatically detects polluted `LD_LIBRARY_PATH` / `DYLD_*` variables at startup and re-execs itself in-place (preserving PID for `dx serve`) to prevent Homebrew `libpng`/`libtiff` from colliding with Apple's `ImageIO` / `ShareKit` inside `WKWebView`.
 
+### Install to `/Applications` (macOS)
+
+Build a release `Folio.app` bundle (with native macOS icon & `.epub` document association) and install it directly into `/Applications`:
+
+```bash
+./scripts/install-macos.sh --open
+```
+
+Supports `--dest <dir>` (e.g. `~/Applications`) and `--debug` for quick local iteration.
+
 ### Rebuilding Tailwind CSS (Optional)
 
 If you modify Tailwind utility classes in `src/`:
@@ -118,16 +128,16 @@ node scripts/build-css.mjs
 
 ## Bidirectional Optimization with `dioxus-ui`
 
-Folio integrates [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`dxui 0.8.0`) in **source-copy mode** (`src/components/ui/`) to battle-test and feed real desktop ergonomics back upstream. Every local improvement is tracked in [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md) and inspectable via `dxui diff`:
+Folio integrates [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`0.9.0`) in **source-copy mode** (`src/components/ui/`) to battle-test and feed real desktop ergonomics back upstream. All six feedback items from [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md) were accepted in **`dioxus-ui` RFC 0084 (`0.9.0`)** and synced back into this repository:
 
 | ID | Component(s) | Summary | Status |
 | --- | --- | --- | --- |
-| `FB-reader-01` | `anchored_overlay`, `popover` | Virtual rect anchoring (`anchor_rect`) & live open-state repositioning for selection toolbars | Implemented locally |
-| `FB-reader-02` | `tree` | Independent branch chevron click target + `toggle_on_select: bool` for outline navigation | Implemented locally |
-| `FB-reader-03` | `resizable` | `on_resize_commit` callback + `MutationObserver` `removedNodes` guard (mirrors RFC 0083) | Implemented locally |
-| `FB-reader-04` | `dxui` CLI | Avoid online `cargo metadata` in `dxui init` for source-copy apps without `dioxus-shadcn` dep | Logged |
-| `FB-reader-05` | CLI templates | Rust 1.100 Edition 2024 `clippy::collapsible_if` in generated templates | Logged |
-| `FB-reader-06` | `class_merge` | Downgrade routine class overrides to `trace` & skip no-op identical-token logs | Implemented locally |
+| `FB-reader-01` | `anchored_overlay`, `popover` | Virtual rect anchoring (`anchor_rect`) & live open-state repositioning for selection toolbars | Landed in `dioxus-ui 0.9.0` (RFC 0084) & synced |
+| `FB-reader-02` | `tree` | Independent branch chevron click target + `toggle_on_select: bool` for outline navigation | Landed in `dioxus-ui 0.9.0` (RFC 0084) & synced |
+| `FB-reader-03` | `resizable` | `on_resize_commit` callback + `MutationObserver` `removedNodes` guard (mirrors RFC 0083) | Landed in `dioxus-ui 0.9.0` (RFC 0084) & synced |
+| `FB-reader-04` | `dxui` CLI | Avoid online `cargo metadata` in `dxui init` for source-copy apps without `dioxus-shadcn` dep | Landed in `dioxus-ui 0.9.0` (RFC 0084) |
+| `FB-reader-05` | CLI templates | Collapse nested `if`/`if let` chains to eliminate Rust 1.100 Edition 2024 `clippy::collapsible_if` | Landed in `dioxus-ui 0.9.0` (RFC 0084) & synced |
+| `FB-reader-06` | `class_merge` | Downgrade routine class overrides to `trace` & skip no-op identical-token logs | Landed in `dioxus-ui 0.9.0` (RFC 0084) & synced |
 
 ---
 
