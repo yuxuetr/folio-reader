@@ -1,25 +1,92 @@
-# EPUB Reader (`epub-reader`)
+# Folio (`folio-reader`)
 
-A macOS-first Rust Desktop EPUB reader built with **Dioxus 0.7** and **`dioxus-shadcn` (`~/arch/dioxus-ui`, `dxui 0.8.0` source-copy mode)**.
+**English** · [简体中文](README.zh-CN.md)
 
-## Highlights
+[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust)](https://www.rust-lang.org/)
+[![Dioxus](https://img.shields.io/badge/Dioxus-0.7%20Desktop-2563eb)](https://dioxuslabs.com/)
+[![dioxus-shadcn](https://img.shields.io/badge/UI-dioxus--shadcn%200.8-18181b)](https://github.com/dioxuspress/dioxus-ui)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 
-- **EPUB 2 & EPUB 3 Native Engine**: ZIP archive parsing (`container.xml` → `OPF` → `nav.xhtml` / `toc.ncx`), XHTML sanitization, internal chapter link interception, and zero-extraction `/epub-res/...` custom asset delivery for embedded images, SVGs, and fonts.
-- **Mac Preview 5-Color Annotation System**: Yellow, Green, Blue, Pink, Purple — tuned for Light, Sepia (warm paper), and Dark reading themes.
-- **Full Annotation Suite**:
-  - **Highlight** (Mac Preview translucent background)
-  - **Solid Underline**
-  - **SVG Wavy Underline** (crisp custom SVG wave avoiding WKWebView native wavy artifacts)
-  - **Inline Text Box** (rounded bordered highlight)
-  - **Note Callouts** (inline note pins + floating popover editor + synchronized right inspector panel)
-  - **Area Box Annotations** (drag-to-draw rectangular callout boxes over figures, diagrams, tables, or passages, anchored to block elements across reflow)
-- **Local Persistence & Export**: Automatic atomic JSON persistence per book under `~/.local/share/epub-reader/annotations/` and one-click structured Markdown export.
-- **Built-in Demo Book**: Launches straight into an interactive bilingual EPUB 3 book so you can test every feature immediately before opening your own `.epub` files.
+**Folio** is a macOS-first Rust desktop EPUB reader designed for **active reading and deep annotation**. It combines a native Rust EPUB 2/3 engine with the classic **macOS Preview 5-color annotation system**, zero-dependency code block syntax highlighting, dual rendering modes, and a three-pane workstation built with [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`dxui` source-copy mode).
+
+---
+
+## Key Features
+
+### Native EPUB 2 / 3 Engine
+- **ZIP & Apple Books Package Support**: Parses standard `.epub` archives (`container.xml` → OPF → EPUB 3 `nav.xhtml` / EPUB 2 `toc.ncx`) as well as unpacked Apple Books `.epub` directory bundles.
+- **Zero-Extraction Asset Serving**: Serves embedded images, SVGs, and fonts directly from memory via Dioxus Desktop's `/epub-res/` custom asset handler.
+- **Safe XHTML Sanitization**: Strips active scripts, inline event handlers, and `javascript:` links; intercepts internal chapter links (`data-epub-href`) for seamless in-app navigation.
+- **Built-in Bilingual Demo Book**: Launches straight into an interactive bilingual EPUB 3 sample book (with nested TOC, SVG diagram, table, and Rust code block) so you can test every feature immediately.
+
+### Mac Preview 5-Color Annotation Suite
+All five classic macOS Preview colors (**Yellow, Green, Blue, Pink, Purple**) are carefully tuned for **Light**, **Sepia (Warm Paper)**, and **Dark** reading themes:
+
+| Annotation Type | Description | Anchoring Strategy |
+| --- | --- | --- |
+| **Highlight** | Soft Mac Preview translucent background highlight | UTF-16 `TextPosition` + W3C `TextQuoteSelector` |
+| **Solid Underline** | Crisp colored bottom stroke | Cross-node `TextNode` slicing (`<mark>`) |
+| **Wavy Underline** | Custom inline SVG wave (avoids WKWebView wavy distortion) | Cross-node `TextNode` slicing (`<mark>`) |
+| **Inline Text Box** | Rounded colored frame with subtle tinted fill | Cross-node `TextNode` slicing (`<mark>`) |
+| **Note Callout** | Attach notes to any highlight or box with inline note pins & floating popover | Synced with right-hand Inspector cards |
+| **Area Box** | Drag-to-draw rectangular callout box over figures, diagrams, or tables | Anchored to `data-epub-block` + normalized ratios (tracks reflow) |
+
+### Technical Book & Typography Excellence
+- **Dual Render Mode**: Toggle instantaneously between **Reflowed Mode** (unified reader typography) and **Original CSS Mode** (extracts chapter `<link rel="stylesheet">` & `<style>` and scopes every selector under `.epub-chapter-body.epub-original-css` so publisher styles never leak into the app UI).
+- **Zero-Dependency Syntax Highlighting**: Automatically highlights `<pre>` code blocks (**Rust, Python, JS/TS, Go, C/C++, SQL, JSON, TOML, Shell, HTML/XML**) with heuristic auto-detection for unlabelled EPUB code blocks. Preserves exact text offsets so you can highlight and annotate *inside* code blocks without drift.
+- **Fine-Grained Typography Controls**: Theme switcher (Light / Sepia / Dark), 4 font presets (Serif / Sans / Kai / Mono), font size, line height, content width, paragraph spacing, letter spacing, CJK `2em` first-line indent, justification, and scoped Custom CSS.
+- **Local Atomic Persistence & Markdown Export**: Saves per-book annotations (`~/.local/share/folio-reader/annotations/<book-id>.json`) and reading preferences (`preferences.json`) atomically, remembers recent books with automatic startup resume, supports one-click Markdown quote copy, and exports full chapter-grouped Markdown notebooks.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  EPUB["EPUB 2/3 ZIP or<br/>Apple Books Dir"] --> Parser["src/epub/parser.rs<br/>OPF · TOC · Resources"]
+  Parser --> Sanitize["sanitize.rs + highlight.rs<br/>XSS Strip · Syntax Tokens"]
+  Parser --> CssScope["css_scope.rs<br/>Scoped Original CSS"]
+  Parser --> Assets["/epub-res/ Handler<br/>Zero-Copy Memory Serve"]
+
+  Sanitize --> Viewport["ReaderPane<br/>WKWebView + reader_bridge.js"]
+  CssScope --> Viewport
+  Assets --> Viewport
+
+  Viewport <--> Bridge["Selection / Replay /<br/>Area Box Bridge"]
+  Bridge <--> State["ReaderState<br/>Annotations & Prefs"]
+  State <--> Store["Atomic JSON Store<br/>+ Markdown Export"]
+  State --> UI["Three-Pane Workstation<br/>dioxus-shadcn (dxui)"]
+```
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘ O` / `Ctrl O` | Open local `.epub` file |
+| `⌘ K` / `Ctrl K` | Full-book text search dialog |
+| `⌘ [` / `⌘ ]` | Previous / Next chapter |
+| `⌘ 1` – `⌘ 5` | Switch Mac Preview color (Yellow / Green / Blue / Pink / Purple) |
+| `Esc` | Exit Area Box mode or dismiss active popover |
+
+---
 
 ## Quick Start
 
+### Prerequisites
+- Rust `1.88+` (Edition 2024)
+- macOS (tested on Apple Silicon)
+- Optional: [`dx` CLI](https://dioxuslabs.com/learn/0.7/getting_started) (`cargo install dioxus-cli`)
+
+### Run Locally
+
 ```bash
-# Run directly (uses compiled assets/tailwind.css + assets/reader.css)
+# Clone the repository
+git clone https://github.com/yuxuetr/folio-reader.git
+cd folio-reader
+
+# Run directly with Cargo (uses pre-compiled Tailwind v4 CSS in assets/tailwind.css)
 cargo run
 
 # Or run with Dioxus CLI hot-reload
@@ -27,17 +94,35 @@ dx serve --platform desktop
 
 # Run all unit & SSR tests
 cargo test
+```
 
-# Rebuild Tailwind v4 stylesheet after changing utility classes
+> **Note for macOS developers with `LD_LIBRARY_PATH=/opt/homebrew/lib`**: Folio automatically detects polluted `LD_LIBRARY_PATH` / `DYLD_*` variables at startup and re-execs itself in-place (preserving PID for `dx serve`) to prevent Homebrew `libpng`/`libtiff` from colliding with Apple's `ImageIO` / `ShareKit` inside `WKWebView`.
+
+### Rebuilding Tailwind CSS (Optional)
+
+If you modify Tailwind utility classes in `src/`:
+
+```bash
 node scripts/build-css.mjs
 ```
 
-## Bidirectional Optimization with `~/arch/dioxus-ui`
+---
 
-This project uses `dxui` source-copy mode (`src/components/ui/`) to exercise and improve `dioxus-shadcn` in a real high-density desktop reader. See [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md) for tracked items (`FB-reader-01` ~ `FB-reader-04`), and run:
+## Bidirectional Optimization with `dioxus-ui`
 
-```bash
-dxui diff
-```
+Folio integrates [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) (`dxui 0.8.0`) in **source-copy mode** (`src/components/ui/`) to battle-test and feed real desktop ergonomics back upstream. Every local improvement is tracked in [docs/dioxus-ui-feedback.md](docs/dioxus-ui-feedback.md) and inspectable via `dxui diff`:
 
-to inspect the exact upstream-ready unified diffs against `dxui 0.8.0` templates.
+| ID | Component(s) | Summary | Status |
+| --- | --- | --- | --- |
+| `FB-reader-01` | `anchored_overlay`, `popover` | Virtual rect anchoring (`anchor_rect`) & live open-state repositioning for selection toolbars | Implemented locally |
+| `FB-reader-02` | `tree` | Independent branch chevron click target + `toggle_on_select: bool` for outline navigation | Implemented locally |
+| `FB-reader-03` | `resizable` | `on_resize_commit` callback + `MutationObserver` `removedNodes` guard (mirrors RFC 0083) | Implemented locally |
+| `FB-reader-04` | `dxui` CLI | Avoid online `cargo metadata` in `dxui init` for source-copy apps without `dioxus-shadcn` dep | Logged |
+| `FB-reader-05` | CLI templates | Rust 1.100 Edition 2024 `clippy::collapsible_if` in generated templates | Logged |
+| `FB-reader-06` | `class_merge` | Downgrade routine class overrides to `trace` & skip no-op identical-token logs | Implemented locally |
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
