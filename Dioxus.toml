@@ -12,5 +12,5 @@ title = "Folio — EPUB Reader"
 identifier = "com.yuxuetr.folio-reader"
 publisher = "yuxuetr"
 category = "Reference"
-short_description = "A macOS-first Rust EPUB reader with Mac Preview 5-color annotations"
-icon = ["assets/icon.icns", "assets/icon.png"]
+short_description = "A cross-platform Rust EPUB reader with Mac Preview 5-color annotations"
+icon = ["assets/icon.icns", "assets/icon.ico", "assets/icon.png"]

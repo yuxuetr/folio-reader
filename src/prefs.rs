@@ -1,5 +1,5 @@
 //! Reader typography, rendering mode, syntax highlighting, and directory preferences
-//! with atomic JSON persistence under `~/.local/share/epub-reader/preferences.json`.
+//! with cross-platform atomic JSON persistence.
 
 use std::env;
 use std::fs;
@@ -234,7 +234,7 @@ impl ReaderPrefs {
         return Some(path);
       }
     }
-    let home = env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home_dir()?;
     let ebooks = home.join("ebooks");
     if ebooks.is_dir() {
       return Some(ebooks);
@@ -279,6 +279,64 @@ impl ReaderPrefs {
   }
 }
 
+/// Returns the current user's home directory across Unix (`HOME`) and Windows (`USERPROFILE`).
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
+  env::var_os("HOME")
+    .filter(|v| !v.is_empty())
+    .or_else(|| env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    .map(PathBuf::from)
+}
+
+/// Resolves the per-user application data directory for Folio:
+/// - Windows: `%APPDATA%\folio-reader` (falling back to `%LOCALAPPDATA%`, then `%USERPROFILE%\.local\share`)
+/// - Linux: `$XDG_DATA_HOME/folio-reader` (falling back to `$HOME/.local/share/folio-reader`)
+/// - macOS: `$HOME/.local/share/folio-reader` (preserving existing user data location)
+pub(crate) fn app_data_dir() -> PathBuf {
+  resolve_app_data_dir(
+    cfg!(target_os = "windows"),
+    cfg!(target_os = "linux"),
+    env::var_os("APPDATA")
+      .filter(|v| !v.is_empty())
+      .map(PathBuf::from),
+    env::var_os("LOCALAPPDATA")
+      .filter(|v| !v.is_empty())
+      .map(PathBuf::from),
+    env::var_os("XDG_DATA_HOME")
+      .filter(|v| !v.is_empty())
+      .map(PathBuf::from),
+    user_home_dir(),
+  )
+}
+
+fn resolve_app_data_dir(
+  is_windows: bool,
+  is_linux: bool,
+  appdata: Option<PathBuf>,
+  local_appdata: Option<PathBuf>,
+  xdg_data_home: Option<PathBuf>,
+  home: Option<PathBuf>,
+) -> PathBuf {
+  if is_windows {
+    if let Some(dir) = appdata.or(local_appdata) {
+      return dir.join("folio-reader");
+    }
+  } else if is_linux
+    && let Some(dir) = xdg_data_home
+  {
+    return dir.join("folio-reader");
+  }
+  home
+    .unwrap_or_else(|| PathBuf::from("."))
+    .join(".local")
+    .join("share")
+    .join("folio-reader")
+}
+
+/// Legacy pre-rebrand data directory (`~/.local/share/epub-reader`) for transparent read fallback.
+pub(crate) fn legacy_app_data_dir() -> Option<PathBuf> {
+  user_home_dir().map(|h| h.join(".local").join("share").join("epub-reader"))
+}
+
 #[derive(Debug, Clone)]
 pub struct PrefsStore {
   path: PathBuf,
@@ -286,14 +344,9 @@ pub struct PrefsStore {
 
 impl PrefsStore {
   pub fn default_location() -> Self {
-    let path = env::var_os("HOME")
-      .map(PathBuf::from)
-      .unwrap_or_else(|| PathBuf::from("."))
-      .join(".local")
-      .join("share")
-      .join("folio-reader")
-      .join("preferences.json");
-    Self { path }
+    Self {
+      path: app_data_dir().join("preferences.json"),
+    }
   }
 
   #[cfg(test)]
@@ -305,14 +358,7 @@ impl PrefsStore {
     let effective = if self.path.exists() {
       self.path.clone()
     } else {
-      let legacy = env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|h| {
-          h.join(".local")
-            .join("share")
-            .join("epub-reader")
-            .join("preferences.json")
-        });
+      let legacy = legacy_app_data_dir().map(|dir| dir.join("preferences.json"));
       match legacy {
         Some(p) if p.exists() => p,
         _ => return ReaderPrefs::default(),
@@ -409,5 +455,58 @@ mod tests {
     prefs.record_recent_book("Book 5".to_string(), "Author".to_string(), "/books/5.epub".to_string());
     assert_eq!(prefs.recent_books.len(), 10);
     assert_eq!(prefs.recent_books[0].title, "Book 5");
+  }
+
+  #[test]
+  fn resolve_app_data_dir_respects_windows_linux_and_macos_conventions() {
+    let win_appdata = resolve_app_data_dir(
+      true,
+      false,
+      Some(PathBuf::from("C:/Users/alice/AppData/Roaming")),
+      Some(PathBuf::from("C:/Users/alice/AppData/Local")),
+      None,
+      Some(PathBuf::from("C:/Users/alice")),
+    );
+    assert_eq!(win_appdata, PathBuf::from("C:/Users/alice/AppData/Roaming/folio-reader"));
+
+    let win_local_fallback = resolve_app_data_dir(
+      true,
+      false,
+      None,
+      Some(PathBuf::from("C:/Users/alice/AppData/Local")),
+      None,
+      Some(PathBuf::from("C:/Users/alice")),
+    );
+    assert_eq!(win_local_fallback, PathBuf::from("C:/Users/alice/AppData/Local/folio-reader"));
+
+    let linux_xdg = resolve_app_data_dir(
+      false,
+      true,
+      None,
+      None,
+      Some(PathBuf::from("/home/alice/.data")),
+      Some(PathBuf::from("/home/alice")),
+    );
+    assert_eq!(linux_xdg, PathBuf::from("/home/alice/.data/folio-reader"));
+
+    let linux_default = resolve_app_data_dir(
+      false,
+      true,
+      None,
+      None,
+      None,
+      Some(PathBuf::from("/home/alice")),
+    );
+    assert_eq!(linux_default, PathBuf::from("/home/alice/.local/share/folio-reader"));
+
+    let macos_default = resolve_app_data_dir(
+      false,
+      false,
+      None,
+      None,
+      Some(PathBuf::from("/ignored/xdg")),
+      Some(PathBuf::from("/Users/alice")),
+    );
+    assert_eq!(macos_default, PathBuf::from("/Users/alice/.local/share/folio-reader"));
   }
 }

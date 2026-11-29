@@ -1,7 +1,6 @@
 //! Local atomic JSON persistence per book and Markdown notes export.
 
 use std::collections::HashMap;
-use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -46,18 +45,12 @@ pub struct AnnotationStore {
 }
 
 impl AnnotationStore {
-  /// Default user data directory: `~/.local/share/folio-reader/annotations`
-  /// (transparently falls back to legacy `~/.local/share/epub-reader/annotations` on read).
+  /// Default user data directory (`<app_data_dir>/annotations`), with transparent
+  /// read fallback to legacy `~/.local/share/epub-reader/annotations`.
   pub fn default_location() -> Self {
-    let home = env::var_os("HOME")
-      .map(PathBuf::from)
-      .unwrap_or_else(|| PathBuf::from("."));
-    let base = home
-      .join(".local")
-      .join("share")
-      .join("folio-reader")
-      .join("annotations");
-    Self { base_dir: base }
+    Self {
+      base_dir: crate::prefs::app_data_dir().join("annotations"),
+    }
   }
 
   #[cfg(test)]
@@ -105,16 +98,10 @@ impl AnnotationStore {
     let effective = if path.exists() {
       path
     } else {
-      let legacy = env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|h| {
-          let file_name = path.file_name().unwrap_or_default();
-          h.join(".local")
-            .join("share")
-            .join("epub-reader")
-            .join("annotations")
-            .join(file_name)
-        });
+      let legacy = crate::prefs::legacy_app_data_dir().map(|dir| {
+        let file_name = path.file_name().unwrap_or_default();
+        dir.join("annotations").join(file_name)
+      });
       match legacy {
         Some(p) if p.exists() => p,
         _ => return Ok(None),
@@ -268,6 +255,8 @@ pub fn write_markdown_file(path: &Path, markdown: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::env;
+
   use super::*;
   use crate::annotation::{HighlightColor, TextAnnotationStyle};
 
