@@ -1,8 +1,11 @@
 [package]
-name = "epub-reader"
+name = "folio-reader"
 version = "0.1.0"
 edition = "2024"
-description = "A macOS-first Rust EPUB reader with Mac Preview highlights, underlines, wavy lines, note callouts, and area box annotations."
+license = "MIT"
+description = "Folio — A macOS-first Rust EPUB reader with Mac Preview 5-color highlights, wavy underlines, inline & area annotation boxes, and syntax-highlighted code blocks."
+keywords = ["epub", "reader", "dioxus", "annotations", "macos"]
+categories = ["gui", "text-processing"]
 
 [dependencies]
 dioxus = { version = "0.7", features = ["desktop"] }
@@ -10,6 +13,7 @@ rfd = "0.17"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["time"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

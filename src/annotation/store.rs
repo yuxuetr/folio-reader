@@ -42,14 +42,16 @@ pub struct AnnotationStore {
 }
 
 impl AnnotationStore {
-  /// Default user data directory: `~/.local/share/epub-reader/annotations`.
+  /// Default user data directory: `~/.local/share/folio-reader/annotations`
+  /// (transparently falls back to legacy `~/.local/share/epub-reader/annotations` on read).
   pub fn default_location() -> Self {
-    let base = env::var_os("HOME")
+    let home = env::var_os("HOME")
       .map(PathBuf::from)
-      .unwrap_or_else(|| PathBuf::from("."))
+      .unwrap_or_else(|| PathBuf::from("."));
+    let base = home
       .join(".local")
       .join("share")
-      .join("epub-reader")
+      .join("folio-reader")
       .join("annotations");
     Self { base_dir: base }
   }
@@ -70,10 +72,25 @@ impl AnnotationStore {
   /// Loads persisted annotations for a book, returning an empty container if not yet saved.
   pub fn load(&self, book_id: &str, book_title: &str) -> io::Result<BookAnnotationFile> {
     let path = self.book_path(book_id);
-    if !path.exists() {
-      return Ok(BookAnnotationFile::empty(book_id, book_title));
-    }
-    let raw = fs::read_to_string(&path)?;
+    let effective = if path.exists() {
+      path
+    } else {
+      let legacy = env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| {
+          let file_name = path.file_name().unwrap_or_default();
+          h.join(".local")
+            .join("share")
+            .join("epub-reader")
+            .join("annotations")
+            .join(file_name)
+        });
+      match legacy {
+        Some(p) if p.exists() => p,
+        _ => return Ok(BookAnnotationFile::empty(book_id, book_title)),
+      }
+    };
+    let raw = fs::read_to_string(&effective)?;
     serde_json::from_str::<BookAnnotationFile>(&raw)
       .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
   }

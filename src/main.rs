@@ -22,7 +22,7 @@ fn main() {
   reexec_without_polluted_dyld();
 
   let window = WindowBuilder::new()
-    .with_title("EPUB Reader · Mac Preview Annotations")
+    .with_title("Folio — EPUB Reader")
     .with_inner_size(LogicalSize::new(1360.0, 860.0))
     .with_min_inner_size(LogicalSize::new(920.0, 620.0));
 

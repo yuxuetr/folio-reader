@@ -1,7 +1,10 @@
-//! EPUB 2 & EPUB 3 archive parser (ZIP -> container.xml -> OPF -> nav.xhtml / toc.ncx).
+//! EPUB 2 & EPUB 3 archive parser (ZIP or Apple Books unpacked `.epub` directory
+//! -> container.xml -> OPF -> nav.xhtml / toc.ncx).
 
 use std::collections::HashMap;
+use std::fs;
 use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
@@ -17,17 +20,56 @@ struct ManifestItem {
   properties: String,
 }
 
+enum ArchiveSource<'a> {
+  Zip(ZipArchive<Cursor<&'a [u8]>>, usize),
+  Dir(PathBuf),
+}
+
+impl ArchiveSource<'_> {
+  fn read_bytes(&mut self, path: &str) -> Result<Vec<u8>, EpubError> {
+    let normalized = normalize_archive_path(path);
+    match self {
+      Self::Zip(archive, _) => read_zip_bytes(archive, &normalized),
+      Self::Dir(root) => read_dir_bytes(root, &normalized),
+    }
+  }
+
+  fn read_string(&mut self, path: &str) -> Result<String, EpubError> {
+    let bytes = self.read_bytes(path)?;
+    let text = String::from_utf8(bytes)
+      .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+  }
+
+  fn size_hint(&self) -> usize {
+    match self {
+      Self::Zip(_, len) => *len,
+      Self::Dir(root) => root.to_string_lossy().len(),
+    }
+  }
+}
+
 /// Asset URL prefix served by the Dioxus Desktop custom asset handler.
 pub const EPUB_ASSET_PREFIX: &str = "/epub-res";
 
 /// Parses an EPUB 2/3 archive from raw ZIP bytes.
 pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
   let cursor = Cursor::new(bytes);
-  let mut archive = ZipArchive::new(cursor)?;
+  let archive = ZipArchive::new(cursor)?;
+  let mut source = ArchiveSource::Zip(archive, bytes.len());
+  parse_epub_source(&mut source)
+}
 
-  let container_xml = read_zip_string(&mut archive, "META-INF/container.xml")?;
+/// Parses an unpacked Apple Books-style `.epub` directory package from disk.
+pub fn parse_epub_dir(dir: &Path) -> Result<EpubBook, EpubError> {
+  let mut source = ArchiveSource::Dir(dir.to_path_buf());
+  parse_epub_source(&mut source)
+}
+
+fn parse_epub_source(source: &mut ArchiveSource<'_>) -> Result<EpubBook, EpubError> {
+  let container_xml = source.read_string("META-INF/container.xml")?;
   let opf_path = parse_container_rootfile(&container_xml)?;
-  let opf_xml = read_zip_string(&mut archive, &opf_path)?;
+  let opf_xml = source.read_string(&opf_path)?;
   let opf_doc = Document::parse(&opf_xml)?;
 
   let mut title = String::new();
@@ -153,13 +195,13 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
   // Parse TOC: prefer EPUB 3 nav.xhtml, fall back to EPUB 2 toc.ncx.
   let mut toc = Vec::new();
   if let Some(ref href) = nav_href
-    && let Ok(nav_xml) = read_zip_string(&mut archive, href)
+    && let Ok(nav_xml) = source.read_string(href)
   {
     toc = parse_epub3_nav(&nav_xml, href);
   }
   if toc.is_empty()
     && let Some(ref href) = ncx_href
-    && let Ok(ncx_xml) = read_zip_string(&mut archive, href)
+    && let Ok(ncx_xml) = source.read_string(href)
   {
     toc = parse_epub2_ncx(&ncx_xml, href);
   }
@@ -171,11 +213,11 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
   // Load spine chapters.
   let mut chapters = Vec::with_capacity(spine_items.len());
   for (index, item) in spine_items.iter().enumerate() {
-    let raw_html = read_zip_string(&mut archive, &item.href)?;
+    let raw_html = source.read_string(&item.href)?;
     let (linked_css_paths, inline_css_blocks) = extract_chapter_css_sources(&raw_html, &item.href);
     let mut scoped_css = String::new();
     for css_path in linked_css_paths {
-      if let Ok(css_raw) = read_zip_string(&mut archive, &css_path) {
+      if let Ok(css_raw) = source.read_string(&css_path) {
         scoped_css.push_str(&scope_css(
           &css_raw,
           &css_path,
@@ -234,7 +276,7 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
     {
       continue;
     }
-    if let Ok(data) = read_zip_bytes(&mut archive, &item.href) {
+    if let Ok(data) = source.read_bytes(&item.href) {
       let mime = if item.media_type.is_empty() {
         guess_mime_from_path(&item.href).to_string()
       } else {
@@ -257,7 +299,7 @@ pub fn parse_epub_bytes(bytes: &[u8]) -> Result<EpubBook, EpubError> {
       .unwrap_or_else(|| "Untitled Book".to_string());
   }
 
-  let book_id = compute_book_fingerprint(&identifier, &title, chapters.len(), bytes.len());
+  let book_id = compute_book_fingerprint(&identifier, &title, chapters.len(), source.size_hint());
   let _ = manifest.values().map(|m| &m.properties);
 
   Ok(EpubBook {
@@ -449,32 +491,63 @@ fn collect_toc_labels(items: &[TocItem], map: &mut HashMap<String, String>) {
   }
 }
 
-fn read_zip_string(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<String, EpubError> {
-  let bytes = read_zip_bytes(archive, path)?;
-  let text = String::from_utf8(bytes)
-    .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
-  Ok(text.trim_start_matches('\u{feff}').to_string())
-}
-
-fn read_zip_bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<Vec<u8>, EpubError> {
-  let normalized = normalize_archive_path(path);
-  let target_name = if archive.index_for_name(&normalized).is_some() {
-    normalized.clone()
+fn read_zip_bytes(
+  archive: &mut ZipArchive<Cursor<&[u8]>>,
+  normalized: &str,
+) -> Result<Vec<u8>, EpubError> {
+  let target_name = if archive.index_for_name(normalized).is_some() {
+    normalized.to_string()
   } else {
     let target_lower = normalized.to_ascii_lowercase();
     (0..archive.len())
       .filter_map(|idx| archive.name_for_index(idx).map(str::to_string))
       .find(|name| normalize_archive_path(name).to_ascii_lowercase() == target_lower)
-      .ok_or_else(|| EpubError::ChapterNotFound(normalized.clone()))?
+      .ok_or_else(|| EpubError::ChapterNotFound(normalized.to_string()))?
   };
 
   let mut entry = archive
     .by_name(&target_name)
-    .map_err(|_| EpubError::ChapterNotFound(normalized))?;
+    .map_err(|_| EpubError::ChapterNotFound(normalized.to_string()))?;
 
   let mut buf = Vec::with_capacity(entry.size() as usize);
   entry.read_to_end(&mut buf)?;
   Ok(buf)
+}
+
+fn read_dir_bytes(root: &Path, normalized: &str) -> Result<Vec<u8>, EpubError> {
+  let candidate = root.join(normalized);
+  if candidate.is_file() {
+    return Ok(fs::read(candidate)?);
+  }
+  // Case-insensitive segment traversal for Apple Books unpacked `.epub` packages.
+  let mut current = root.to_path_buf();
+  for segment in normalized.split('/') {
+    let direct = current.join(segment);
+    if direct.exists() {
+      current = direct;
+      continue;
+    }
+    let target_lower = segment.to_ascii_lowercase();
+    let matched = fs::read_dir(&current)
+      .ok()
+      .and_then(|entries| {
+        entries.flatten().find(|entry| {
+          entry
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            == target_lower
+        })
+      })
+      .map(|entry| entry.path())
+      .ok_or_else(|| EpubError::ChapterNotFound(normalized.to_string()))?;
+    current = matched;
+  }
+  if current.is_file() {
+    Ok(fs::read(current)?)
+  } else {
+    Err(EpubError::ChapterNotFound(normalized.to_string()))
+  }
 }
 
 fn compute_book_fingerprint(

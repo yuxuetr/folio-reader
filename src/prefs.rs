@@ -178,7 +178,7 @@ impl PrefsStore {
       .unwrap_or_else(|| PathBuf::from("."))
       .join(".local")
       .join("share")
-      .join("epub-reader")
+      .join("folio-reader")
       .join("preferences.json");
     Self { path }
   }
@@ -189,7 +189,23 @@ impl PrefsStore {
   }
 
   pub fn load(&self) -> ReaderPrefs {
-    let Ok(raw) = fs::read_to_string(&self.path) else {
+    let effective = if self.path.exists() {
+      self.path.clone()
+    } else {
+      let legacy = env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| {
+          h.join(".local")
+            .join("share")
+            .join("epub-reader")
+            .join("preferences.json")
+        });
+      match legacy {
+        Some(p) if p.exists() => p,
+        _ => return ReaderPrefs::default(),
+      }
+    };
+    let Ok(raw) = fs::read_to_string(&effective) else {
       return ReaderPrefs::default();
     };
     serde_json::from_str::<ReaderPrefs>(&raw).unwrap_or_default()

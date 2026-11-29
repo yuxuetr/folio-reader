@@ -109,8 +109,11 @@ pub struct EpubBook {
 }
 
 impl EpubBook {
-  /// Loads and parses an `.epub` file from disk.
+  /// Loads and parses an `.epub` archive or Apple Books unpacked `.epub` directory from disk.
   pub fn from_path(path: &Path) -> Result<Self, EpubError> {
+    if path.is_dir() {
+      return parser::parse_epub_dir(path);
+    }
     let bytes = fs::read(path)?;
     Self::from_bytes(&bytes)
   }
@@ -521,5 +524,44 @@ mod tests {
     let hits = book.search("epub 2", 10);
     assert_eq!(hits.len(), 1);
     assert!(hits[0].snippet.contains("Hello EPUB 2 world!"));
+  }
+
+  #[test]
+  fn parses_apple_books_unpacked_epub_directory() {
+    let dir = std::env::temp_dir().join(format!("folio-dir-epub-test-{}.epub", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("META-INF")).unwrap();
+    fs::create_dir_all(dir.join("OEBPS/Text")).unwrap();
+    fs::write(
+      dir.join("META-INF/container.xml"),
+      r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+    )
+    .unwrap();
+    fs::write(
+      dir.join("OEBPS/content.opf"),
+      r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title>Apple Books Package</dc:title>
+          <dc:identifier>id-apple-pkg</dc:identifier>
+        </metadata>
+        <manifest>
+          <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="c1"/></spine>
+      </package>"#,
+    )
+    .unwrap();
+    fs::write(
+      dir.join("OEBPS/Text/ch1.xhtml"),
+      "<html><body><h1>Unpacked</h1><p>Works from directory!</p></body></html>",
+    )
+    .unwrap();
+
+    let book = EpubBook::from_path(&dir).expect("directory EPUB should parse");
+    assert_eq!(book.metadata.title, "Apple Books Package");
+    assert_eq!(book.chapters.len(), 1);
+    assert!(book.chapters[0].plain_text.contains("Works from directory!"));
+
+    let _ = fs::remove_dir_all(&dir);
   }
 }

@@ -22,3 +22,10 @@
 - [x] **Task 9** *(DONE)*: Implement EPUB original CSS extraction & `.epub-chapter-body` selector scoping (`src/epub/css_scope.rs`) for Dual Render Mode (Reflowed vs Original CSS)
 - [x] **Task 10** *(DONE)*: Implement zero-dependency Rust-side code block syntax highlighter (`src/epub/highlight.rs`) with language auto-detection & Light/Sepia/Dark token palettes
 - [x] **Task 11** *(DONE)*: Add rich typography controls (paragraph spacing, CJK first-line indent, letter spacing, alignment, render mode, syntax toggle, custom CSS, last-opened directory) with atomic preference persistence (`src/prefs.rs`) and full verification
+
+## Phase 5: Polish, Rebrand (`folio-reader`) & GitHub Release
+
+- [x] **Task 12** *(DONE)*: Rebrand crate/app to `folio-reader` (Folio), add MIT `LICENSE`, data-dir fallback migration, and Apple Books directory-packaged `.epub` support (`src/epub/parser.rs`)
+- [ ] **Task 13**: Add Recent Books `Dropdown` + startup auto-resume, desktop shortcuts (`⌘O`/`⌘1-5`/`⌘[`/`⌘]`), 3s auto-dismiss toast, and one-click Markdown quote copy
+- [ ] **Task 14**: Write polished bilingual `README.md` & `README.zh-CN.md` (with Mermaid architecture diagram & shortcuts), rebuild Tailwind v4 CSS, and run full test + desktop bundle verification
+- [ ] **Task 15**: Merge `feat/epub-reader-mvp` to `main`, create public GitHub repo `folio-reader`, push code, and configure About description & topics

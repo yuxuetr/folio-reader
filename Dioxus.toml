@@ -1,9 +1,9 @@
 [application]
-name = "epub-reader"
+name = "folio-reader"
 default_platform = "desktop"
 
 [web.app]
-title = "EPUB Reader"
+title = "Folio — EPUB Reader"
 
 [desktop]
-title = "EPUB Reader"
+title = "Folio — EPUB Reader"
