@@ -292,7 +292,7 @@ impl ReaderState {
   pub fn adjust_font_size(self, delta: f64) {
     if self.book.read().is_pdf() {
       let step = if delta >= 0.0 { 0.15 } else { -0.15 };
-      let mut next_scale = 1.25;
+      let mut next_scale = 1.0;
       self.update_prefs(|p| {
         p.pdf_zoom_mode = PdfZoomMode::Custom;
         p.pdf_scale = (p.pdf_scale + step).clamp(0.5, 3.0);
@@ -313,7 +313,7 @@ impl ReaderState {
     if self.book.read().is_pdf() {
       self.update_prefs(|p| {
         p.pdf_zoom_mode = PdfZoomMode::FitWidth;
-        p.pdf_scale = 1.25;
+        p.pdf_scale = 1.0;
       });
       self.notify("PDF 已恢复适应宽度");
       return;

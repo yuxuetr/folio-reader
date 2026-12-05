@@ -228,7 +228,7 @@ impl Default for ReaderPrefs {
       left_panel_size: 20.0,
       right_panel_size: 25.0,
       pdf_zoom_mode: PdfZoomMode::FitWidth,
-      pdf_scale: 1.25,
+      pdf_scale: 1.0,
       pdf_dark_invert: true,
     }
   }

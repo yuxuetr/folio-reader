@@ -12,7 +12,7 @@
   let toolMode = "select";
   let activeColor = "yellow";
   let zoomMode = "fit_width";
-  let customScale = 1.25;
+  let customScale = 1.0;
   let activeAnnId = null;
   let annotationsByPage = new Map();
   let pageDimensions = new Map();
@@ -24,14 +24,21 @@
   let resizeObserver = null;
   let resizeTimer = null;
   let scrollTimer = null;
+  let dprMediaQuery = null;
   let currentVisiblePage = 1;
   let isProgrammaticScroll = false;
 
   let dragState = null;
   let listenersBound = false;
 
+  // Standard PDF points (72 DPI) -> CSS pixels (96 DPI), matching Mac Preview / Chrome / Firefox.
+  const CSS_UNITS = 96 / 72;
   const RENDER_MARGIN = "750px 0px";
-  const EVICT_DISTANCE = 10;
+  const EVICT_DISTANCE = 6;
+  // Cap per-page backing store (~64 MB RGBA max, 8192px GPU texture ceiling) so
+  // 2x integer supersampling stays razor-sharp without risking WebView OOM.
+  const MAX_CANVAS_PIXELS = 16_000_000;
+  const MAX_CANVAS_DIM = 8192;
 
   function emit(payload) {
     if (typeof emitFn === "function") {
@@ -60,21 +67,49 @@
     const availW = Math.max(320, (scroller ? scroller.clientWidth : 800) - 56);
     const availH = Math.max(400, (scroller ? scroller.clientHeight : 700) - 48);
     if (zoomMode === "fit_width") {
-      return Math.max(0.4, Math.min(3.0, availW / baseWidth));
+      return Math.max(0.4, Math.min(4.0, availW / baseWidth));
     }
     if (zoomMode === "fit_page") {
-      return Math.max(0.4, Math.min(3.0, Math.min(availW / baseWidth, availH / baseHeight)));
+      return Math.max(0.4, Math.min(4.0, Math.min(availW / baseWidth, availH / baseHeight)));
     }
-    return Math.max(0.5, Math.min(3.0, Number(customScale) || 1.25));
+    const userScale = Math.max(0.5, Math.min(3.0, Number(customScale) || 1.0));
+    return userScale * CSS_UNITS;
+  }
+
+  function computeOutputScale(cssW, cssH) {
+    const rawDpr = Math.max(1, window.devicePixelRatio || 1);
+    const maxByDim = Math.min(
+      MAX_CANVAS_DIM / Math.max(1, cssW),
+      MAX_CANVAS_DIM / Math.max(1, cssH)
+    );
+    const maxByArea = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, cssW * cssH));
+    const budgetCap = Math.min(maxByDim, maxByArea);
+    // Prefer an exact 2x supersample over native DPR (2:1 box downscale -> crisp
+    // glyph stems & 1px hairlines without fractional Moire). Fall back cleanly
+    // to exact 1:1 native DPR when zoomed large enough that native DPR is already
+    // high DPI or SSAA would exceed the texture budget.
+    const ssaa = rawDpr * 2;
+    if (ssaa <= budgetCap) {
+      return ssaa;
+    }
+    if (rawDpr <= budgetCap) {
+      return rawDpr;
+    }
+    return Math.max(1, budgetCap);
   }
 
   function applyShellDimensions(shell, baseW, baseH) {
     const scale = computeEffectiveScale(baseW, baseH);
-    const cssW = Math.round(baseW * scale);
-    const cssH = Math.round(baseH * scale);
+    const cssW = Math.max(1, Math.round(baseW * scale));
+    const cssH = Math.max(1, Math.round(baseH * scale));
     shell.style.width = `${cssW}px`;
     shell.style.height = `${cssH}px`;
     shell.dataset.scale = String(scale);
+    const canvas = shell.querySelector("canvas.pdf-page-canvas");
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+    }
     return { scale, cssW, cssH };
   }
 
@@ -218,11 +253,14 @@
     const shell = root.querySelector(`.pdf-page-shell[data-page="${pageNum}"]`);
     if (!shell) return;
 
-    const existingScale = renderedPages.get(pageNum);
     const cachedDim = pageDimensions.get(pageNum);
-    if (cachedDim && existingScale) {
-      const desired = computeEffectiveScale(cachedDim.width, cachedDim.height);
-      if (Math.abs(desired - existingScale) < 0.01 && shell.dataset.rendered === "1") {
+    if (cachedDim && shell.dataset.rendered === "1") {
+      const desiredScale = computeEffectiveScale(cachedDim.width, cachedDim.height);
+      const desiredW = Math.max(1, Math.round(cachedDim.width * desiredScale));
+      const desiredH = Math.max(1, Math.round(cachedDim.height * desiredScale));
+      const desiredOutput = computeOutputScale(desiredW, desiredH);
+      const desiredKey = `${desiredW}x${desiredH}@${desiredOutput.toFixed(3)}`;
+      if (renderedPages.get(pageNum) === desiredKey) {
         return;
       }
     }
@@ -248,19 +286,31 @@
       const textLayerDiv = shell.querySelector(".pdf-text-layer");
       if (!canvas || !textLayerDiv) return;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      const outputScale = computeOutputScale(cssW, cssH);
+      // Lock backing pixel dimensions to the exact CSS display box * outputScale so
+      // the WebView compositor never performs fractional 1px bilinear stretching.
+      const backingW = Math.max(1, Math.round(cssW * outputScale));
+      const backingH = Math.max(1, Math.round(cssH * outputScale));
+      canvas.width = backingW;
+      canvas.height = backingH;
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
 
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, viewport.width, viewport.height);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
 
-      const renderTask = page.render({ canvasContext: ctx, viewport });
+      // Pass exact backing transform via PDF.js `transform` so CanvasGraphics updates
+      // internal `outputScaleX/Y` (form XObjects, annotations, and patterns).
+      const scaleX = backingW / viewport.width;
+      const scaleY = backingH / viewport.height;
+      const renderTask = page.render({
+        canvasContext: ctx,
+        viewport,
+        transform: [scaleX, 0, 0, scaleY, 0, 0],
+      });
       renderingTasks.set(pageNum, renderTask);
       await renderTask.promise;
       renderingTasks.delete(pageNum);
@@ -293,7 +343,7 @@
       }
 
       shell.dataset.rendered = "1";
-      renderedPages.set(pageNum, scale);
+      renderedPages.set(pageNum, `${cssW}x${cssH}@${outputScale.toFixed(3)}`);
       renderPageAnnotations(shell, pageNum);
     } catch (err) {
       if (err && err.name === "RenderingCancelledException") return;
@@ -488,6 +538,21 @@
     });
   }
 
+  function watchDevicePixelRatio() {
+    if (typeof window.matchMedia !== "function") return;
+    const dpr = window.devicePixelRatio || 1;
+    dprMediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    const onDprChange = () => {
+      watchDevicePixelRatio();
+      if (pdfDoc) {
+        rerenderAllVisible(loadToken);
+      }
+    };
+    if (typeof dprMediaQuery.addEventListener === "function") {
+      dprMediaQuery.addEventListener("change", onDprChange, { once: true });
+    }
+  }
+
   function bindGlobalListeners() {
     if (listenersBound) return;
     listenersBound = true;
@@ -500,6 +565,7 @@
     });
     document.addEventListener("mousedown", handleAreaMouseDown);
     document.addEventListener("mousemove", handleAreaMouseMove);
+    watchDevicePixelRatio();
   }
 
   function attachScrollerListeners() {
@@ -523,9 +589,20 @@
       { passive: true }
     );
 
+    let lastWidth = scroller.clientWidth;
+    let lastHeight = scroller.clientHeight;
     if (resizeObserver) resizeObserver.disconnect();
     resizeObserver = new ResizeObserver(() => {
       if (!pdfDoc || (zoomMode !== "fit_width" && zoomMode !== "fit_page")) return;
+      const nextW = scroller.clientWidth;
+      const nextH = scroller.clientHeight;
+      const relevantChanged =
+        zoomMode === "fit_width"
+          ? Math.abs(nextW - lastWidth) >= 2
+          : Math.abs(nextW - lastWidth) >= 2 || Math.abs(nextH - lastHeight) >= 2;
+      if (!relevantChanged) return;
+      lastWidth = nextW;
+      lastHeight = nextH;
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         rerenderAllVisible(loadToken);
@@ -552,6 +629,16 @@
       if (r.bottom >= scrollerRect.top - 750 && r.top <= scrollerRect.bottom + 750) {
         const p = Number(shell.dataset.page) || 1;
         renderPage(p, token);
+      } else if (shell.dataset.rendered === "1") {
+        // Release stale off-screen HiDPI backing stores after zoom/resize.
+        const canvas = shell.querySelector("canvas.pdf-page-canvas");
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        const textLayer = shell.querySelector(".pdf-text-layer");
+        if (textLayer) textLayer.innerHTML = "";
+        shell.dataset.rendered = "0";
       }
     }
   }
@@ -560,11 +647,17 @@
     bindGlobalListeners();
     attachScrollerListeners();
 
-    zoomMode = nextZoomMode || "fit_width";
-    customScale = Number(nextCustomScale) || 1.25;
+    const resolvedZoomMode = nextZoomMode || "fit_width";
+    const resolvedScale = Number(nextCustomScale) || 1.0;
+    const zoomChanged =
+      zoomMode !== resolvedZoomMode || Math.abs(customScale - resolvedScale) > 0.005;
+    zoomMode = resolvedZoomMode;
+    customScale = resolvedScale;
 
     if (currentDocId === docId && pdfDoc) {
-      rerenderAllVisible(loadToken);
+      if (zoomChanged) {
+        rerenderAllVisible(loadToken);
+      }
       return;
     }
 
@@ -598,6 +691,7 @@
         cMapPacked: true,
         rangeChunkSize: 262144,
         disableStream: true,
+        enableHWA: true,
       });
       const doc = await loadingTask.promise;
       if (token !== loadToken) {
@@ -725,9 +819,11 @@
   }
 
   function setZoom(nextZoomMode, nextCustomScale) {
-    const changed = zoomMode !== nextZoomMode || Math.abs(customScale - Number(nextCustomScale)) > 0.005;
-    zoomMode = nextZoomMode || "fit_width";
-    customScale = Number(nextCustomScale) || 1.25;
+    const resolvedZoomMode = nextZoomMode || "fit_width";
+    const resolvedScale = Number(nextCustomScale) || 1.0;
+    const changed = zoomMode !== resolvedZoomMode || Math.abs(customScale - resolvedScale) > 0.005;
+    zoomMode = resolvedZoomMode;
+    customScale = resolvedScale;
     if (!changed || !pdfDoc) return;
     const anchorPage = currentVisiblePage;
     rerenderAllVisible(loadToken);

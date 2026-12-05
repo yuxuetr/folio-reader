@@ -413,21 +413,32 @@ pub fn ReaderPane() -> Element {
     ));
   });
 
-  // Load or unload the PDF.js viewer whenever the active document changes.
+  let mut loaded_pdf_doc_id = use_signal(|| None::<String>);
+
+  // Load or unload the PDF.js viewer only when the active PDF document identity changes.
+  // Reading `chapter_index` / `prefs` via `peek()` prevents passive page scrolling or
+  // async metadata hydration (`update_pdf_loaded_info`) from cancelling and re-rendering pages.
   use_effect(move || {
-    let (is_pdf, doc_id) = {
+    let next_pdf_id = {
       let doc = state.book.read();
-      (doc.is_pdf(), doc.metadata().id.clone())
+      doc.is_pdf().then(|| doc.metadata().id.clone())
     };
-    if is_pdf {
-      let initial_page = (state.chapter_index)() + 1;
-      let prefs = state.prefs.read();
-      let zoom_mode = match prefs.pdf_zoom_mode {
-        PdfZoomMode::FitWidth => "fit_width",
-        PdfZoomMode::FitPage => "fit_page",
-        PdfZoomMode::Custom => "custom",
+    if *loaded_pdf_doc_id.peek() == next_pdf_id {
+      return;
+    }
+    loaded_pdf_doc_id.set(next_pdf_id.clone());
+
+    if let Some(doc_id) = next_pdf_id {
+      let initial_page = *state.chapter_index.peek() + 1;
+      let (zoom_mode, scale) = {
+        let prefs = state.prefs.peek();
+        let mode = match prefs.pdf_zoom_mode {
+          PdfZoomMode::FitWidth => "fit_width",
+          PdfZoomMode::FitPage => "fit_page",
+          PdfZoomMode::Custom => "custom",
+        };
+        (mode, prefs.pdf_scale)
       };
-      let scale = prefs.pdf_scale;
       let _ = document::eval(&format!(
         "requestAnimationFrame(() => {{ if (window.__pdfReader) window.__pdfReader.loadDocument({doc_id:?}, {initial_page}, {zoom_mode:?}, {scale}); }});"
       ));
