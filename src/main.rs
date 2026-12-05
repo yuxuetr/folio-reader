@@ -327,6 +327,12 @@ fn App() -> Element {
 
   let state = ReaderState::provide(initial_book, shared_book);
 
+  // Keep the native window title bar synced with the currently opened file name.
+  use_effect(move || {
+    let title = state.book.read().window_title();
+    window().set_title(&title);
+  });
+
   // Consume `.epub` files opened via Finder double-click, "Open With", or Dock drop
   // (works for both cold launch and already-running instances).
   use_effect(move || {

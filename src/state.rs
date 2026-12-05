@@ -61,6 +61,33 @@ impl BookDocument {
     }
   }
 
+  pub fn source_path(&self) -> Option<&Path> {
+    match self {
+      Self::Epub(book) => book.source_path.as_deref(),
+      Self::Pdf(doc) => Some(doc.path.as_path()),
+    }
+  }
+
+  /// Returns the title for the native OS window title bar: the currently opened
+  /// file name (e.g. `Metal_by_Tutorials.pdf` / `book.epub`), falling back to
+  /// the document title or app name for in-memory/demo books.
+  pub fn window_title(&self) -> String {
+    if let Some(name) = self
+      .source_path()
+      .and_then(|p| p.file_name())
+      .and_then(|n| n.to_str())
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+    {
+      return name.to_string();
+    }
+    let title = self.metadata().title.trim();
+    if !title.is_empty() {
+      return title.to_string();
+    }
+    "Folio".to_string()
+  }
+
   pub fn toc(&self) -> &[TocItem] {
     match self {
       Self::Epub(book) => &book.toc,
@@ -623,4 +650,33 @@ impl ReaderState {
 
 pub fn use_reader_state() -> ReaderState {
   use_context::<ReaderState>()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::fs;
+  use std::path::PathBuf;
+
+  #[test]
+  fn window_title_uses_opened_filename_and_falls_back_to_book_title() {
+    let base = std::env::temp_dir().join(format!("folio-title-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+
+    let pdf_path = base.join("Metal_by_Tutorials_v5.0.0.pdf");
+    fs::write(&pdf_path, b"%PDF-1.7\n%mock body").expect("write mock pdf");
+    let pdf_doc = BookDocument::from_path(&pdf_path).expect("load mock pdf");
+    assert_eq!(pdf_doc.window_title(), "Metal_by_Tutorials_v5.0.0.pdf");
+
+    let mut epub = EpubBook::empty_fallback();
+    epub.source_path = Some(PathBuf::from("/books/The_Rust_Book.epub"));
+    let epub_doc = BookDocument::Epub(Arc::new(epub));
+    assert_eq!(epub_doc.window_title(), "The_Rust_Book.epub");
+
+    let demo = BookDocument::Epub(Arc::new(EpubBook::demo_book().expect("demo book")));
+    assert_eq!(demo.window_title(), demo.metadata().title);
+
+    let _ = fs::remove_dir_all(&base);
+  }
 }

@@ -356,6 +356,7 @@ fn parse_epub_source(mut source: ArchiveSource<'_>) -> Result<EpubBook, EpubErro
       language,
       cover_href,
     },
+    source_path: None,
     toc,
     chapters,
     stylesheets,

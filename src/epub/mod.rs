@@ -191,6 +191,7 @@ impl SearchHit {
 #[derive(Debug)]
 pub struct EpubBook {
   pub metadata: BookMetadata,
+  pub source_path: Option<PathBuf>,
   pub toc: Vec<TocItem>,
   pub chapters: Vec<SpineChapter>,
   /// Deduplicated scoped publisher stylesheets keyed by normalized archive path.
@@ -210,6 +211,7 @@ impl EpubBook {
         language: "zh-CN".to_string(),
         cover_href: None,
       },
+      source_path: None,
       toc: Vec::new(),
       chapters: Vec::new(),
       stylesheets: HashMap::new(),
@@ -220,10 +222,13 @@ impl EpubBook {
   /// Loads and parses an `.epub` archive or Apple Books unpacked `.epub` directory from disk.
   /// Streams ZIP entries directly from disk and loads embedded media lazily on demand.
   pub fn from_path(path: &Path) -> Result<Self, EpubError> {
-    if path.is_dir() {
-      return parser::parse_epub_dir(path);
-    }
-    parser::parse_epub_file(path)
+    let mut book = if path.is_dir() {
+      parser::parse_epub_dir(path)?
+    } else {
+      parser::parse_epub_file(path)?
+    };
+    book.source_path = Some(path.to_path_buf());
+    Ok(book)
   }
 
   /// Parses an `.epub` archive from in-memory bytes.
