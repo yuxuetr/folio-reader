@@ -80,7 +80,7 @@ impl ButtonSize {
   }
 }
 
-const BUTTON_BASE_CLASS: &str = "inline-flex items-center justify-center rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50";
+const BUTTON_BASE_CLASS: &str = "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50";
 const BUTTON_SPINNER_CLASS: &str = "me-2 inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent";
 const BUTTON_COMPACT_SPINNER_CLASS: &str = "me-1.5 inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent";
 

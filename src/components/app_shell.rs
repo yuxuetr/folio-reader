@@ -22,7 +22,7 @@ use crate::components::ui::dropdown::{
 use crate::components::ui::input::{Input, InputSize};
 use crate::components::ui::kbd::{Kbd, KbdSize};
 use crate::components::ui::navbar::{Navbar, NavbarCenter, NavbarEnd, NavbarStart};
-use crate::components::ui::overlay::{OverlayAlign, OverlaySide};
+use crate::components::ui::overlay::{DismissBehavior, OverlayAlign, OverlaySide};
 use crate::components::ui::resizable::{
   ResizableHandle, ResizablePanel, ResizablePanelGroup, ResizablePanelState, resizable_resize_pair,
 };
@@ -59,7 +59,6 @@ pub fn AppShell() -> Element {
   let center_w = (100.0 - left_w - right_w).max(35.0);
 
   let is_pdf = state.book.read().is_pdf();
-  let book_title = state.book.read().metadata().title.clone();
   let recent_books = state.prefs.read().recent_books.clone();
   let search_query_trimmed = search_text.read().trim().to_string();
   let search_query_lower = search_query_trimmed.to_lowercase();
@@ -134,15 +133,15 @@ pub fn AppShell() -> Element {
           NavbarStart { class: "min-w-0 gap-1.5",
             div {
               class: "flex shrink-0 items-center gap-1.5 pr-1 select-none",
-              title: "Folio — EPUB Reader",
+              title: "Folio — EPUB & PDF Reader",
               img {
                 src: FOLIO_LOGO,
                 alt: "Folio",
                 class: "size-6 shrink-0 rounded-md",
               }
-              span { class: "hidden lg:inline text-xs font-semibold tracking-tight text-foreground", "Folio" }
+              span { class: "hidden lg:inline whitespace-nowrap text-xs font-semibold tracking-tight text-foreground", "Folio" }
             }
-            Separator { orientation: SeparatorOrientation::Vertical, class: "h-4" }
+            Separator { orientation: SeparatorOrientation::Vertical, class: "h-4 shrink-0" }
             Button {
               size: ButtonSize::Xs,
               variant: if show_toc { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
@@ -188,13 +187,9 @@ pub fn AppShell() -> Element {
                 }
               }
             }
-            Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4" }
             if (state.is_loading_book)() {
-              span { class: "text-xs font-medium text-muted-foreground", "正在打开…" }
-            } else {
-              span { class: "hidden truncate text-xs font-medium text-muted-foreground lg:inline",
-                "{book_title}"
-              }
+              Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4 shrink-0" }
+              span { class: "whitespace-nowrap text-xs font-medium text-muted-foreground", "正在打开…" }
             }
           }
 
@@ -379,7 +374,13 @@ pub fn AppShell() -> Element {
       Dialog {
         open: Some(modal_open),
         on_open_change: move |open: bool| state.command_open.set(open),
-        DialogOverlay {}
+        DialogOverlay {
+          dismiss: DismissBehavior {
+            escape_key: true,
+            outside_pointer: true,
+            focus_outside: false,
+          },
+        }
         DialogContent { class: "max-w-lg p-4",
           div { class: "flex flex-col gap-3",
             div { class: "flex items-center justify-between gap-2",
@@ -409,6 +410,26 @@ pub fn AppShell() -> Element {
                     "标注与批注"
                   } else {
                     "标注 ({annotation_hits.len()})"
+                  }
+                }
+                Separator { orientation: SeparatorOrientation::Vertical, class: "mx-1 h-4 shrink-0" }
+                Button {
+                  size: ButtonSize::Xs,
+                  variant: ButtonVariant::Ghost,
+                  class: "h-7 w-7 p-0 text-muted-foreground hover:text-foreground",
+                  title: "关闭 (Esc)",
+                  "aria-label": "关闭检索",
+                  onclick: move |_| state.command_open.set(false),
+                  svg {
+                    class: "size-4",
+                    view_box: "0 0 24 24",
+                    fill: "none",
+                    stroke: "currentColor",
+                    stroke_width: "2",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    line { x1: "18", y1: "6", x2: "6", y2: "18" }
+                    line { x1: "6", y1: "6", x2: "18", y2: "18" }
                   }
                 }
               }
